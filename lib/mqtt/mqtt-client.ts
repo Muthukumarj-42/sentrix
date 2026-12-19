@@ -4,11 +4,20 @@ export type MqttConnectionState = "connecting" | "connected" | "reconnecting" | 
 export type Dht11Telemetry = {
   machine_id: string
   device_id: string
-  sensor: "DHT11"
-  temperature_c: number
-  humidity_percent: number
+  sensor: string
+  temperature_c?: number
+  humidity_percent?: number
   timestamp: string
   uptime_ms?: number
+  // Full GLYPH ESP32-S3 BO motor PdM fields
+  vib_rms_g?: number
+  sound_db?: number
+  current_a?: number
+  motor_temp_c?: number
+  temp_rise_c?: number
+  ml_class?: string
+  ml_conf?: number
+  ml_health?: number
 }
 export type DeviceStatus = "online" | "offline" | "unknown"
 export type MqttSnapshot = {
@@ -24,6 +33,7 @@ export type MqttSnapshot = {
 type Listener = (snapshot: MqttSnapshot) => void
 const config = {
   url: process.env.NEXT_PUBLIC_MQTT_WS_URL || "wss://broker.emqx.io:8084/mqtt",
+  fullTelemetryTopic: process.env.NEXT_PUBLIC_MQTT_FULL_TOPIC || "machineguard/demo/MG-001/telemetry",
   telemetryTopic: process.env.NEXT_PUBLIC_MQTT_TELEMETRY_TOPIC || "machineguard/demo/MG-001/telemetry/dht11",
   statusTopic: process.env.NEXT_PUBLIC_MQTT_STATUS_TOPIC || "machineguard/demo/MG-001/status",
   machineId: "MG-001",
@@ -41,11 +51,37 @@ function patch(value: Partial<MqttSnapshot>) { snapshot = { ...snapshot, ...valu
 export function validateTelemetry(value: unknown): value is Dht11Telemetry {
   if (!value || typeof value !== "object") return false
   const item = value as Record<string, unknown>
-  return item.machine_id === config.machineId && item.sensor === "DHT11" &&
-    item.device_id === config.deviceId &&
-    typeof item.temperature_c === "number" && Number.isFinite(item.temperature_c) &&
-    typeof item.humidity_percent === "number" && Number.isFinite(item.humidity_percent) && item.humidity_percent >= 0 && item.humidity_percent <= 100 &&
-    typeof item.timestamp === "string" && Number.isFinite(Date.parse(item.timestamp))
+  if (item.machine_id !== config.machineId || typeof item.sensor !== "string" || item.device_id !== config.deviceId) {
+    return false
+  }
+  const numFields = [
+    "temperature_c",
+    "humidity_percent",
+    "vib_rms_g",
+    "sound_db",
+    "current_a",
+    "motor_temp_c",
+    "temp_rise_c",
+    "ml_conf",
+    "ml_health",
+  ]
+  let hasAnySensor = false
+  for (const key of numFields) {
+    if (key in item) {
+      if (typeof item[key] !== "number" || !Number.isFinite(item[key] as number)) return false
+      hasAnySensor = true
+    }
+  }
+  if (!hasAnySensor) return false
+  if ("humidity_percent" in item) {
+    const hum = item.humidity_percent as number
+    if (hum < 0 || hum > 100) return false
+  }
+  if ("timestamp" in item && (typeof item.timestamp !== "string" || !Number.isFinite(Date.parse(item.timestamp)))) {
+    return false
+  }
+  if ("ml_class" in item && typeof item.ml_class !== "string") return false
+  return true
 }
 
 function receive(topic: string, payload: Uint8Array) {
@@ -60,13 +96,14 @@ function receive(topic: string, payload: Uint8Array) {
     } catch { patch({ invalidMessage: true, lastError: "Invalid device status JSON" }) }
     return
   }
-  if (topic !== config.telemetryTopic) return
+  if (topic !== config.telemetryTopic && topic !== config.fullTelemetryTopic) return
   let value: unknown
   try { value = JSON.parse(text) } catch { patch({ invalidMessage: true, lastError: "Invalid telemetry JSON" }); return }
-  if (!validateTelemetry(value)) { patch({ invalidMessage: true, lastError: "Telemetry failed DHT11 schema validation" }); return }
+  if (!validateTelemetry(value)) { patch({ invalidMessage: true, lastError: "Telemetry failed schema validation" }); return }
   const receivedAt = new Date().toISOString()
-  const history = [...snapshot.history, { telemetry: value, receivedAt }].slice(-2000)
-  snapshot = { ...snapshot, latest: value, history, lastMessageAt: receivedAt, invalidMessage: false, lastError: null, deviceStatus: "online" }
+  const normalized: Dht11Telemetry = value.timestamp ? value : { ...value, timestamp: receivedAt }
+  const history = [...snapshot.history, { telemetry: normalized, receivedAt }].slice(-2000)
+  snapshot = { ...snapshot, latest: normalized, history, lastMessageAt: receivedAt, invalidMessage: false, lastError: null, deviceStatus: "online" }
   publish()
 }
 
@@ -82,7 +119,7 @@ export function subscribeMqtt(listener: Listener) {
       client = connection
       connection.on("connect", () => {
         patch({ state: "connected", lastError: null })
-        connection.subscribe([config.telemetryTopic, config.statusTopic], (error) => {
+        connection.subscribe([config.fullTelemetryTopic, config.telemetryTopic, config.statusTopic], (error) => {
           if (error) patch({ lastError: `MQTT subscribe failed: ${error.message}` })
         })
       })

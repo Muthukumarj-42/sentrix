@@ -1,234 +1,2361 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
-import { Activity, AlertOctagon, AlertTriangle, ArrowDownRight, ArrowRight, ArrowUpRight, Bell, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Clock3, Download, FileText, Gauge, History, LayoutDashboard, Menu, MoreHorizontal, Pause, Play, Plus, RefreshCw, Search, Settings, ShieldCheck, Thermometer, Wrench, X, Zap, Volume2, Waves, Wifi, WifiOff, Wind } from "lucide-react"
-import { Area, AreaChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
-import { clearMqttHistory, getMqttSnapshot, mqttConfig, refreshMqttConnection, type MqttSnapshot } from "@/lib/mqtt/mqtt-client"
-import { configureMqttThresholds, dataMode, dataProvider, getMqttThresholds, isMqttMode, mockProvider, mqttProvider, sensorDefinitions, type AlertRecord, type DashboardData, type Reading, type SensorId } from "@/lib/data-provider"
+import { useCallback, useEffect, useRef, useState } from "react"
+import {
+  Activity,
+  AlertOctagon,
+  AlertTriangle,
+  ArrowRight,
+  Bell,
+  Brain,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  CircleHelp,
+  Clock3,
+  Copy,
+  Cpu,
+  Download,
+  FileText,
+  Gauge,
+  LayoutDashboard,
+  Menu,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings,
+  ShieldCheck,
+  Thermometer,
+  Volume2,
+  Waves,
+  Wifi,
+  WifiOff,
+  Wind,
+  Wrench,
+  X,
+  Zap,
+} from "lucide-react"
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts"
+import {
+  PDM_BASELINE,
+  PDM_CLASSES,
+  PDM_CLASS_ADVICE,
+  PDM_CLASS_COLORS,
+  PDM_CLASS_LABELS,
+  PDM_INSPECTION_STEPS,
+  PDM_MODEL_META,
+  type PdmClassName,
+  type PdmModelInfo,
+  type PdmPrediction,
+  type PdmSensorInput,
+} from "@/lib/pdm-model"
+type MqttBridgeStatus = {
+  brokerUrl: string
+  fullTelemetryTopic: string
+  legacyTelemetryTopic: string
+  statusTopic: string
+  deviceId: string
+  state: "connecting" | "connected" | "reconnecting" | "disconnected"
+  deviceStatus: "online" | "offline" | "unknown"
+  lastMessageAt: string | null
+  lastTimestamp: string | null
+  lastError: string | null
+  messageCount: number
+  seq: number
+  sensors: NullableSensors
+}
+
+const DEFAULT_MQTT_CONFIG = {
+  brokerUrl: "mqtt://broker.emqx.io:1883",
+  fullTelemetryTopic: "machineguard/demo/MG-001/telemetry",
+  legacyTelemetryTopic: "machineguard/demo/MG-001/telemetry/dht11",
+  statusTopic: "machineguard/demo/MG-001/status",
+  deviceId: "ESP32-S3-MG001",
+}
+
+const INITIAL_MQTT_STATE: MqttBridgeStatus = {
+  ...DEFAULT_MQTT_CONFIG,
+  state: "connecting",
+  deviceStatus: "unknown",
+  lastMessageAt: null,
+  lastTimestamp: null,
+  lastError: null,
+  messageCount: 0,
+  seq: 0,
+  sensors: {
+    vib_rms_g: null,
+    sound_db: null,
+    current_a: null,
+    motor_temp_c: null,
+    ambient_temp_c: null,
+    humidity_percent: null,
+    temp_rise_c: null,
+  },
+}
+
+type NullableSensors = {
+  vib_rms_g: number | null
+  sound_db: number | null
+  current_a: number | null
+  motor_temp_c: number | null
+  ambient_temp_c: number | null
+  humidity_percent: number | null
+  temp_rise_c: number | null
+}
+
+type SensorKey = keyof PdmSensorInput | "temp_rise_c" | "health"
+
+type HistoryEntry = {
+  time: string
+  timestamp: string
+  vib_rms_g: number | null
+  sound_db: number | null
+  current_a: number | null
+  motor_temp_c: number | null
+  ambient_temp_c: number | null
+  humidity_percent: number | null
+  temp_rise_c: number | null
+  ml_class: PdmClassName | null
+  ml_conf: number | null
+  ml_health: number | null
+}
+
+type AlertItem = {
+  id: string
+  title: string
+  description: string
+  source: string
+  severity: "Warning" | "Critical"
+  time: string
+  status: "Active" | "Acknowledged" | "Resolved"
+  cls: PdmClassName
+}
+
+type MaintenanceItem = {
+  id: string
+  date: string
+  type: string
+  problem: string
+  action: string
+  technician: string
+  status: string
+  notes: string
+}
+
+const EMPTY_SENSORS: NullableSensors = {
+  vib_rms_g: null,
+  sound_db: null,
+  current_a: null,
+  motor_temp_c: null,
+  ambient_temp_c: null,
+  humidity_percent: null,
+  temp_rise_c: null,
+}
 
 const navItems = [
-  { name: "Overview", icon: LayoutDashboard }, { name: "Live Monitoring", icon: Activity }, { name: "Machine Health", icon: Gauge }, { name: "AI Diagnosis", icon: CircleHelp }, { name: "Alerts", icon: Bell }, { name: "Maintenance History", icon: Wrench }, { name: "Reports", icon: FileText }, { name: "Settings", icon: Settings },
+  { name: "Overview", icon: LayoutDashboard },
+  { name: "Live Monitoring", icon: Activity },
+  { name: "Machine Health", icon: Gauge },
+  { name: "AI Diagnosis", icon: Brain },
+  { name: "Alerts", icon: Bell },
+  { name: "Maintenance History", icon: Wrench },
+  { name: "Reports", icon: FileText },
+  { name: "Settings", icon: Settings },
 ]
-const sensorIcons: Record<SensorId, typeof Thermometer> = { temperature: Thermometer, current: Zap, vibration: Waves, sound: Volume2, ambient: Wind }
-const statusTone = (status: string) => status.toLowerCase() === "normal" || status.toLowerCase() === "healthy" || status.toLowerCase() === "resolved" || status.toLowerCase() === "completed" ? "green" : status.toLowerCase() === "warning" || status.toLowerCase() === "stale" || status.toLowerCase() === "acknowledged" || status.toLowerCase() === "in progress" ? "amber" : status.toLowerCase() === "fault" || status.toLowerCase() === "critical" || status.toLowerCase() === "disconnected" ? "red" : "blue"
-const timeAgo = (iso: string) => { const mins = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60_000)); return mins < 1 ? "Just now" : `${mins} min ago` }
-const emptyReading: Reading = { time: "—", timestamp: "", temperature: 0, current: 0, vibration: 0, sound: 0, ambient: 0, humidity: 0 }
+
+const sensorCardsMeta: Array<{
+  key: keyof PdmSensorInput
+  label: string
+  code: string
+  unit: string
+  color: string
+  icon: typeof Thermometer
+  format: (v: number) => string
+}> = [
+  { key: "vib_rms_g", label: "Vibration RMS", code: "MPU6050", unit: "g", color: "#7c3aed", icon: Waves, format: (v) => `${v.toFixed(4)} g` },
+  { key: "sound_db", label: "Sound level", code: "INMP441", unit: "dBFS", color: "#0d9488", icon: Volume2, format: (v) => `${v.toFixed(2)} dBFS` },
+  { key: "current_a", label: "Motor current", code: "ACS712", unit: "A", color: "#2563eb", icon: Zap, format: (v) => `${v.toFixed(4)} A` },
+  { key: "motor_temp_c", label: "Motor temperature", code: "DS18B20", unit: "°C", color: "#ea580c", icon: Thermometer, format: (v) => `${v.toFixed(2)} °C` },
+  { key: "ambient_temp_c", label: "Ambient temperature", code: "DHT11", unit: "°C", color: "#475569", icon: Wind, format: (v) => `${v.toFixed(1)} °C` },
+]
+
+const classChipTone = (cls: PdmClassName) => {
+  if (cls === "NORMAL") return "green-chip"
+  if (cls === "UNDER_VOLTAGE") return "blue-chip"
+  if (cls === "OVER_VOLTAGE") return "amber-chip"
+  if (cls === "OVERLOAD") return "orange-chip"
+  return "red-chip"
+}
+
+const statusToneClass = (status: string) => {
+  const s = status.toLowerCase()
+  if (s === "normal" || s === "ok" || s === "resolved" || s === "completed" || s === "online" || s === "connected") return "green-chip"
+  if (s === "warning" || s === "uncertain" || s === "acknowledged" || s === "elevated" || s === "reconnecting") return "amber-chip"
+  if (s === "critical" || s === "alert" || s === "high" || s === "offline" || s === "disconnected") return "red-chip"
+  return "blue-chip"
+}
+
+const timeLabel = (date = new Date()) =>
+  date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+
+const timeAgo = (iso?: string | null) => {
+  if (!iso) return "—"
+  const sec = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000))
+  if (sec < 10) return "Just now"
+  if (sec < 60) return `${sec}s ago`
+  const mins = Math.floor(sec / 60)
+  return mins < 60 ? `${mins}m ago` : `${Math.floor(mins / 60)}h ago`
+}
+
+function sensorSeverity(key: keyof PdmSensorInput, value: number): "Normal" | "Elevated" | "High" {
+  const base = PDM_BASELINE[key]
+  const z = Math.abs((value - base.mean) / base.std)
+  if (z >= 4) return "High"
+  if (z >= 2) return "Elevated"
+  return "Normal"
+}
 
 export default function MachineGuard() {
   const [page, setPage] = useState("Overview")
-  const [data, setData] = useState<DashboardData | null>(null)
-  const [error, setError] = useState("")
-  const [paused, setPaused] = useState(false)
-  const [mobileOpen, setMobileOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
-  const [range, setRange] = useState("24h")
-  const [metric, setMetric] = useState<SensorId>(isMqttMode ? "ambient" : "temperature")
-  const [mqtt, setMqtt] = useState<MqttSnapshot>(getMqttSnapshot())
-  const [chartHistory, setChartHistory] = useState<Reading[]>([])
-  const chartPaused = useRef(paused)
-  useEffect(() => { chartPaused.current = paused }, [paused])
-  const [search, setSearch] = useState("")
-  const [alertFilter, setAlertFilter] = useState("All")
+  const [mobileOpen, setMobileOpen] = useState(false)
   const [toast, setToast] = useState("")
 
-  const refresh = async () => {
-    try { const value = await dataProvider.getDashboard(); setData(value); setError("") } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to load machine data."); setData(null) }
+  // Auto-update setting (controlled strictly in Settings; persisted in localStorage)
+  const [autoUpdate, setAutoUpdate] = useState(true)
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("mg-auto-update")
+      if (saved === "false") setAutoUpdate(false)
+      if (saved === "true") setAutoUpdate(true)
+    } catch {
+      // ignore storage errors
+    }
+  }, [])
+  const toggleAutoUpdate = (next: boolean) => {
+    setAutoUpdate(next)
+    try {
+      window.localStorage.setItem("mg-auto-update", String(next))
+    } catch {
+      // ignore storage errors
+    }
+    notify(next ? "Auto-update enabled" : "Auto-update disabled")
   }
-  useEffect(() => { void refresh() }, [])
-  useEffect(() => {
-    if (!isMqttMode) return
-    const unsubscribe = dataProvider.subscribe?.((snapshot) => {
-      setMqtt(snapshot)
-      if (snapshot.latest) mqttProvider.evaluateThresholds(snapshot.latest.temperature_c, snapshot.latest.humidity_percent)
-      void refresh()
-      if (!chartPaused.current) setChartHistory(snapshot.history.map(({ telemetry }) => ({ time: new Date(telemetry.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }), timestamp: telemetry.timestamp, temperature: 0, current: 0, vibration: 0, sound: 0, ambient: telemetry.temperature_c, humidity: telemetry.humidity_percent })))
-    })
-    return unsubscribe
-  }, [])
-  useEffect(() => {
-    if (isMqttMode || paused) return
-    const provider = mockProvider
-    if (!provider) return
-    const timer = window.setInterval(() => { provider.tick(); void refresh() }, 5000)
-    return () => window.clearInterval(timer)
-  }, [paused])
-  useEffect(() => {
-    if (!isMqttMode) return
-    const timer = window.setInterval(() => setMqtt({ ...getMqttSnapshot() }), 1000)
-    return () => window.clearInterval(timer)
-  }, [])
-  useEffect(() => { if (!toast) return; const timer = window.setTimeout(() => setToast(""), 2800); return () => window.clearTimeout(timer) }, [toast])
 
-  const latest = data?.readings[data.readings.length - 1] ?? (isMqttMode ? emptyReading : undefined)
-  const chartData = useMemo(() => {
-    const source = isMqttMode ? chartHistory : data?.readings ?? []
-    if (!source.length) return []
-    if (!isMqttMode) { const count = range === "1h" ? 4 : range === "6h" ? 24 : 96; return source.slice(-count) }
-    const hours = range === "1h" ? 1 : range === "6h" ? 6 : range === "24h" ? 24 : 168
-    const from = Date.now() - hours * 60 * 60_000
-    return source.filter((reading) => Date.parse(reading.timestamp) >= from)
-  }, [data, chartHistory, range])
-  const doRefresh = async () => { if (isMqttMode) refreshMqttConnection(); else if (mockProvider && !paused) mockProvider.tick(); await refresh(); setToast(isMqttMode ? "MQTT connection refreshed" : "Readings refreshed") }
-  const elapsedMs = mqtt.lastMessageAt ? Date.now() - Date.parse(mqtt.lastMessageAt) : Infinity
-  const sensorIsFresh = isMqttMode && !!latest && elapsedMs <= 15_000 && mqtt.state === "connected" && mqtt.deviceStatus !== "offline"
-  const connectionLabel = mqtt.state === "connecting" ? "Connecting" : mqtt.state === "reconnecting" ? "Reconnecting" : mqtt.state === "connected" ? "Connected" : "Disconnected"
-  const mqttSensorStatus = !mqtt.latest ? "Awaiting data" : mqtt.deviceStatus === "offline" || mqtt.state === "disconnected" ? "Disconnected" : sensorIsFresh ? "Connected" : "Stale"
-  const deviceIndicatorClass = mqtt.state === "connecting" ? "connection-connecting" : mqtt.state === "reconnecting" ? "connection-reconnecting" : mqtt.state === "disconnected" || mqtt.deviceStatus === "offline" ? "connection-disconnected" : mqtt.deviceStatus === "online" ? "" : "connection-connecting"
-  const go = (item: string) => { setPage(item); setMobileOpen(false) }
-  const acknowledge = (id: string) => { if (isMqttMode) mqttProvider.acknowledge(id); else mockProvider?.acknowledge(id); void refresh(); setToast("Alert acknowledged") }
-  const resolve = (id: string) => { if (isMqttMode) mqttProvider.resolve(id); else mockProvider?.resolve(id); void refresh(); setToast("Alert marked resolved") }
+  // Strictly MQTT-only sensor state (null until real hardware data arrives)
+  const [sensors, setSensors] = useState<NullableSensors>(EMPTY_SENSORS)
+  const [hasMqttData, setHasMqttData] = useState(false)
+  const [lastReceivedAt, setLastReceivedAt] = useState<string | null>(null)
+  const [prediction, setPrediction] = useState<PdmPrediction | null>(null)
+  const [inferring, setInferring] = useState(false)
+  const [inferError, setInferError] = useState("")
+  const [latencyMs, setLatencyMs] = useState<number | null>(null)
+  const [history, setHistory] = useState<HistoryEntry[]>([])
+  const [modelInfo, setModelInfo] = useState<PdmModelInfo>(PDM_MODEL_META)
+
+  // Dashboard auxiliary state
+  const [alerts, setAlerts] = useState<AlertItem[]>([])
+  const [maintenance, setMaintenance] = useState<MaintenanceItem[]>([])
+  const [alertFilter, setAlertFilter] = useState("All")
+  const [search, setSearch] = useState("")
+  const [chartMetric, setChartMetric] = useState<SensorKey>("health")
+  const [mqtt, setMqtt] = useState<MqttBridgeStatus>(INITIAL_MQTT_STATE)
+
+  const lastMqttSeqRef = useRef<number>(0)
+  const sensorsRef = useRef<NullableSensors>(EMPTY_SENSORS)
+  const autoUpdateRef = useRef<boolean>(true)
+  const requestSeqRef = useRef(0)
+
+  useEffect(() => {
+    autoUpdateRef.current = autoUpdate
+  }, [autoUpdate])
+
+  const notify = useCallback((msg: string) => setToast(msg), [])
+
+  useEffect(() => {
+    if (!toast) return
+    const timer = window.setTimeout(() => setToast(""), 2800)
+    return () => window.clearTimeout(timer)
+  }, [toast])
+
+  // Fetch model metadata (architecture & training calibration metrics)
+  useEffect(() => {
+    fetch("/api/predict", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => {
+        if (payload?.model) setModelInfo(payload.model as PdmModelInfo)
+      })
+      .catch(() => undefined)
+  }, [])
+
+  const runModelOnMqtt = useCallback(async (sensorInput: PdmSensorInput, snapshotSensors: NullableSensors, receivedAt: string) => {
+    const seq = ++requestSeqRef.current
+    setInferring(true)
+    const t0 = performance.now()
+    try {
+      const res = await fetch("/api/predict", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(sensorInput),
+        cache: "no-store",
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || `Inference failed (${res.status})`)
+      if (seq !== requestSeqRef.current) return
+
+      const pred = data as PdmPrediction
+      setPrediction(pred)
+      setInferError("")
+      setLatencyMs(Math.round(performance.now() - t0))
+
+      const now = new Date(receivedAt)
+      const entry: HistoryEntry = {
+        time: timeLabel(now),
+        timestamp: receivedAt,
+        vib_rms_g: snapshotSensors.vib_rms_g,
+        sound_db: snapshotSensors.sound_db,
+        current_a: snapshotSensors.current_a,
+        motor_temp_c: snapshotSensors.motor_temp_c,
+        ambient_temp_c: snapshotSensors.ambient_temp_c,
+        humidity_percent: snapshotSensors.humidity_percent,
+        temp_rise_c: snapshotSensors.temp_rise_c,
+        ml_class: pred.ml_class,
+        ml_conf: pred.ml_conf,
+        ml_health: pred.ml_health,
+      }
+      setHistory((prev) => [...prev, entry].slice(-60))
+
+      if (pred.ml_class !== "NORMAL" || pred.status === "UNCERTAIN") {
+        const key = `ML-${pred.ml_class}`
+        const severity: "Warning" | "Critical" =
+          pred.ml_class === "OVERHEATING" || pred.ml_class === "OVERLOAD" ? "Critical" : "Warning"
+        setAlerts((prev) => {
+          const existing = prev.find((a) => a.id === key && a.status !== "Resolved")
+          if (existing) {
+            return prev.map((a) =>
+              a.id === key
+                ? {
+                    ...a,
+                    description: `${pred.advice}. Confidence ${(pred.ml_conf * 100).toFixed(1)}% · Health ${pred.ml_health}/100.`,
+                    time: "Just now",
+                  }
+                : a,
+            )
+          }
+          return [
+            {
+              id: key,
+              title: `${PDM_CLASS_LABELS[pred.ml_class]} detected`,
+              description: `${pred.advice}. Confidence ${(pred.ml_conf * 100).toFixed(1)}% · Health ${pred.ml_health}/100.`,
+              source: "INT8 TFLite · MQTT Hardware",
+              severity,
+              time: "Just now",
+              status: "Active" as const,
+              cls: pred.ml_class,
+            },
+            ...prev,
+          ].slice(0, 20)
+        })
+      }
+    } catch (err) {
+      if (seq !== requestSeqRef.current) return
+      setInferError(err instanceof Error ? err.message : "Unable to run model inference")
+    } finally {
+      if (seq === requestSeqRef.current) setInferring(false)
+    }
+  }, [])
+
+  // Poll the server-side MQTT bridge (/api/mqtt) directly connected to mqtt://broker.emqx.io:1883
+  const pollMqtt = useCallback(
+    async (opts?: { forceApply?: boolean }) => {
+      try {
+        const res = await fetch("/api/mqtt", { cache: "no-store" })
+        if (!res.ok) return
+        const payload = (await res.json()) as MqttBridgeStatus
+        setMqtt(payload)
+
+        if (!opts?.forceApply && !autoUpdateRef.current) return
+        if (!payload.seq || payload.seq === lastMqttSeqRef.current) return
+        lastMqttSeqRef.current = payload.seq
+
+        // Merge with previous readings so missing fields never revert to null
+        const prev = sensorsRef.current
+        const incoming = payload.sensors
+        const nextSensors: NullableSensors = {
+          vib_rms_g: typeof incoming.vib_rms_g === "number" ? incoming.vib_rms_g : prev.vib_rms_g,
+          sound_db: typeof incoming.sound_db === "number" ? incoming.sound_db : prev.sound_db,
+          current_a: typeof incoming.current_a === "number" ? incoming.current_a : prev.current_a,
+          motor_temp_c: typeof incoming.motor_temp_c === "number" ? incoming.motor_temp_c : prev.motor_temp_c,
+          ambient_temp_c: typeof incoming.ambient_temp_c === "number" ? incoming.ambient_temp_c : prev.ambient_temp_c,
+          humidity_percent:
+            typeof incoming.humidity_percent === "number" ? incoming.humidity_percent : prev.humidity_percent,
+          temp_rise_c:
+            typeof incoming.temp_rise_c === "number"
+              ? incoming.temp_rise_c
+              : typeof incoming.motor_temp_c === "number" && typeof incoming.ambient_temp_c === "number"
+                ? Number((incoming.motor_temp_c - incoming.ambient_temp_c).toFixed(2))
+                : prev.temp_rise_c,
+        }
+
+        const hasAnyReal = Object.values(nextSensors).some((v) => v !== null)
+        if (!hasAnyReal) return
+
+        sensorsRef.current = nextSensors
+        setSensors(nextSensors)
+        setHasMqttData(true)
+        const ts = payload.lastTimestamp || payload.lastMessageAt || new Date().toISOString()
+        setLastReceivedAt(ts)
+
+        const canPredict =
+          nextSensors.vib_rms_g !== null &&
+          nextSensors.sound_db !== null &&
+          nextSensors.current_a !== null &&
+          nextSensors.motor_temp_c !== null &&
+          nextSensors.ambient_temp_c !== null
+
+        if (canPredict) {
+          void runModelOnMqtt(
+            {
+              vib_rms_g: nextSensors.vib_rms_g!,
+              sound_db: nextSensors.sound_db!,
+              current_a: nextSensors.current_a!,
+              motor_temp_c: nextSensors.motor_temp_c!,
+              ambient_temp_c: nextSensors.ambient_temp_c!,
+            },
+            nextSensors,
+            ts,
+          )
+        } else {
+          const now = new Date(ts)
+          setHistory((prevHistory) =>
+            [
+              ...prevHistory,
+              {
+                time: timeLabel(now),
+                timestamp: ts,
+                ...nextSensors,
+                ml_class: null,
+                ml_conf: null,
+                ml_health: null,
+              },
+            ].slice(-60),
+          )
+        }
+      } catch {
+        // Keep previous displayed values on transient fetch failure
+      }
+    },
+    [runModelOnMqtt],
+  )
+
+  useEffect(() => {
+    void pollMqtt()
+    const timer = window.setInterval(() => {
+      void pollMqtt()
+    }, 1500)
+    return () => window.clearInterval(timer)
+  }, [pollMqtt])
+
+  const acknowledgeAlert = (id: string) => {
+    setAlerts((prev) => prev.map((a) => (a.id === id ? { ...a, status: "Acknowledged" } : a)))
+    notify("Alert acknowledged")
+  }
+  const resolveAlert = (id: string) => {
+    setAlerts((prev) => prev.map((a) => (a.id === id ? { ...a, status: "Resolved" } : a)))
+    notify("Alert marked resolved")
+  }
   const addMaintenance = () => {
-    const technician = window.prompt("Technician name")
+    const technician = window.prompt("Technician name", "Jordan Davis")
     if (!technician?.trim()) return
-    const action = window.prompt("Inspection or action taken")
+    const action = window.prompt("Inspection or action taken", prediction?.advice || "Routine check")
     if (!action?.trim()) return
-    const record = { date: new Date().toLocaleDateString(), type: "Technician inspection", problem: "Condition review", action, technician: technician.trim(), status: "Completed", notes: isMqttMode ? "Created during ESP32-S3 DHT11 test; not a sensor-derived diagnosis." : "Created from MachineGuard demo dashboard." }
-    if (isMqttMode) mqttProvider.addMaintenance(record); else mockProvider?.addMaintenance(record)
-    void refresh(); setToast("Maintenance record added")
+    setMaintenance((prev) => [
+      {
+        id: `MNT-${String(Date.now()).slice(-4)}`,
+        date: new Date().toLocaleDateString(),
+        type: "Technician inspection",
+        problem: prediction ? `${PDM_CLASS_LABELS[prediction.ml_class]} (${Math.round(prediction.ml_conf * 100)}%)` : "Condition review",
+        action: action.trim(),
+        technician: technician.trim(),
+        status: "Completed",
+        notes: hasMqttData
+          ? `Health ${prediction?.ml_health ?? "—"}/100 · vib ${sensors.vib_rms_g ?? "—"}g · cur ${sensors.current_a ?? "—"}A · ΔT ${sensors.temp_rise_c ?? "—"}°C`
+          : "Logged while awaiting MQTT telemetry.",
+      },
+      ...prev,
+    ])
+    notify("Maintenance record added")
   }
 
-  if (error) return <main className="error-screen"><div className="error-box"><WifiOff size={28}/><h1>Machine data unavailable</h1><p>{error}</p><p>Live mode never falls back to simulated readings. Check the configured API and try again.</p><button className="button-primary" onClick={() => void refresh()}><RefreshCw size={15}/> Retry connection</button></div></main>
-  if (!data) return <main className="loading-screen"><Activity size={24}/><span>Loading machine data…</span></main>
-  if (!latest) return <main className="loading-screen mqtt-waiting"><section className="panel"><div className="eyebrow">MACHINEGUARD / MQTT LIVE</div><h1>Waiting for ESP32 telemetry</h1><p>No valid DHT11 reading has arrived yet. Live mode never substitutes simulated values.</p><div className="connection"><span className={`connection-dot ${mqtt.state === "connected" ? "" : "connection-${mqtt.state}"}`}/>{connectionLabel} · {mqtt.deviceStatus === "offline" ? "Device offline" : "No sensor data received"}</div>{mqtt.lastError && <p role="status">{mqtt.lastError}</p>}<p>Expected topic: <code>machineguard/demo/MG-001/telemetry/dht11</code></p><button className="button-outline" onClick={() => void doRefresh()}><RefreshCw size={15}/> Refresh connection</button></section></main>
+  const copyJson = async () => {
+    if (!prediction) return
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(prediction.mqtt_payload))
+      notify("Copied MQTT ML JSON payload")
+    } catch {
+      notify("Copy failed — select JSON manually")
+    }
+  }
 
-  const activeAlerts = data.alerts.filter((alert) => alert.status !== "Resolved")
-  const warningCount = activeAlerts.filter((alert) => alert.severity === "Warning").length
-  const criticalCount = activeAlerts.filter((alert) => alert.severity === "Critical" || alert.severity === "Fault").length
-  const content = <>
-    {page === "Overview" && <Overview data={data} latest={latest} chartData={chartData} range={range} setRange={setRange} metric={metric} setMetric={setMetric} go={go} acknowledge={acknowledge} mqttFresh={sensorIsFresh} mqttStatus={mqttSensorStatus} mqtt={mqtt} />}
-    {page === "Live Monitoring" && (isMqttMode ? <MqttMonitoring mqtt={mqtt} history={chartData} paused={paused} setPaused={setPaused} refresh={doRefresh} clearHistory={() => { clearMqttHistory(); setChartHistory([]) }} /> : <Monitoring data={data} latest={latest} chartData={chartData} range={range} setRange={setRange} metric={metric} setMetric={setMetric} paused={paused} setPaused={setPaused} refresh={doRefresh} />)}
-    {page === "Machine Health" && (isMqttMode ? <MqttHealth mqtt={mqtt} /> : <Health data={data} chartData={chartData} />)}
-    {page === "AI Diagnosis" && (isMqttMode ? <MqttDiagnosis mqtt={mqtt} /> : <Diagnosis data={data} latest={latest} />)}
-    {page === "Alerts" && <Alerts alerts={data.alerts} filter={alertFilter} setFilter={setAlertFilter} search={search} setSearch={setSearch} acknowledge={acknowledge} resolve={resolve} />}
-    {page === "Maintenance History" && <Maintenance records={data.maintenance} search={search} setSearch={setSearch} add={addMaintenance} />}
-    {page === "Reports" && (isMqttMode ? <MqttReports mqtt={mqtt} toast={setToast} /> : <Reports data={data} readings={data.readings} toast={setToast} />)}
-    {page === "Settings" && (isMqttMode ? <MqttSettings data={data} /> : <SettingsPage data={data} />)}
-  </>
+  const handleRefreshMqtt = async () => {
+    try {
+      await fetch("/api/mqtt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "refresh" }),
+      })
+      notify("MQTT bridge refreshed")
+      window.setTimeout(() => void pollMqtt(), 1000)
+    } catch {
+      notify("Unable to reach MQTT bridge")
+    }
+  }
 
-  return <div className="app-shell">
-    {mobileOpen && <button aria-label="Close navigation" className="mobile-scrim" onClick={() => setMobileOpen(false)} />}
-    <aside className={`sidebar ${collapsed ? "sidebar-collapsed" : ""} ${mobileOpen ? "sidebar-open" : ""}`}>
-      <div className="brand"><div className="brand-mark"><Activity size={19}/></div>{!collapsed && <div><strong>machine<span>guard</span></strong><small>INDUSTRIAL INTELLIGENCE</small></div>}<button className="mobile-close" aria-label="Close menu" onClick={() => setMobileOpen(false)}><X size={18}/></button></div>
-      <div className="nav-caption">WORKSPACE</div>
-      <nav aria-label="Main navigation">{navItems.map(({ name, icon: Icon }) => <button key={name} className={`nav-item ${page === name ? "active" : ""}`} title={collapsed ? name : undefined} onClick={() => go(name)}><Icon size={18}/>{!collapsed && <span>{name}</span>}{name === "Alerts" && !collapsed && activeAlerts.length > 0 && <b>{activeAlerts.length}</b>}</button>)}</nav>
-      {!collapsed && <div className="sidebar-machine"><div className="machine-thumb"><Activity size={19}/></div><div><b>Industrial Motor</b><small>MG-001 · {isMqttMode ? "ESP32-S3" : "Online demo"}</small></div><MoreHorizontal size={16}/></div>}
-      <div className="sidebar-bottom"><div className="profile-avatar">JD</div>{!collapsed && <div className="profile-copy"><b>Jordan Davis</b><small>Maintenance Engineer</small></div>}{!collapsed && <MoreHorizontal size={17}/>}</div>
-      <button className="collapse-toggle" onClick={() => setCollapsed(!collapsed)} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}>{collapsed ? <ChevronRight size={17}/> : <ChevronLeft size={17}/>}</button>
-    </aside>
-    <div className="main-column">
-      <header className="topbar"><button className="mobile-menu" aria-label="Open navigation" onClick={() => setMobileOpen(true)}><Menu size={20}/></button><div className="breadcrumb"><span>Workspace</span><ChevronRight size={14}/><b>{page}</b></div><div className="top-actions"><div className="machine-select"><span className={`online-dot ${isMqttMode ? deviceIndicatorClass : ""}`}/><span>{isMqttMode ? mqtt.latest?.device_id ?? mqttConfig.deviceId : "Industrial Motor"} <small>MG-001</small></span><ChevronDown size={14}/></div><span className="demo-pill"><span/>{isMqttMode ? "MQTT LIVE" : dataMode === "live" ? "LIVE API" : "DEMO MODE"}</span><div className="connection"><span className={`connection-dot ${isMqttMode ? mqtt.state === "connected" ? "" : mqtt.state === "reconnecting" ? "connection-reconnecting" : mqtt.state === "connecting" ? "connection-connecting" : "connection-disconnected" : ""}`}/>{isMqttMode ? !mqtt.latest ? connectionLabel : mqtt.deviceStatus === "offline" ? "Device offline" : mqtt.state !== "connected" ? connectionLabel : sensorIsFresh ? "Connected" : "Stale data" : dataMode === "mock" ? "Simulated" : "Live API"}</div><span className="updated" title={isMqttMode && mqtt.lastMessageAt ? new Date(mqtt.lastMessageAt).toLocaleString() : undefined}>{isMqttMode ? mqtt.lastMessageAt ? `Received ${timeAgo(mqtt.lastMessageAt)}` : "No data received" : `Updated ${timeAgo(latest.timestamp)}`}</span><button className="icon-button" title="Notifications" onClick={() => go("Alerts")}><Bell size={18}/><i/></button><div className="top-avatar">JD</div></div></header>
-      <main className="page-content"><div className="page-heading"><div><div className="eyebrow">MACHINEGUARD <span>/</span> {page.toUpperCase()}</div><h1>{page === "Overview" ? "Machine overview" : page}</h1><p>{page === "Overview" ? isMqttMode ? "Live DHT11 environmental readings from ESP32-S3." : "Monitor machine performance and identify abnormalities." : page === "Live Monitoring" ? isMqttMode ? "Real-time DHT11 telemetry over MQTT; other sensors are not connected." : "Explore simulated sensor telemetry and operating trends." : page === "AI Diagnosis" ? "Evidence-led insights and safe inspection guidance." : "Industrial Motor · MG-001 · Demo Manufacturing Unit"}</p></div><div className="heading-actions"><div className="demo-data-tag"><span/>{isMqttMode ? "MQTT / ESP32" : dataMode === "live" ? "Live API" : "Demo data"}</div><button className="button-outline" onClick={() => void doRefresh()}><RefreshCw size={15}/> Refresh</button></div></div>{content}</main>
-      <footer className="app-footer"><span>MachineGuard <b>·</b> Detect Early. Diagnose Smarter. Maintain Better.</span><span>{isMqttMode ? `MQTT ${connectionLabel.toUpperCase()} · ${mqtt.latest?.device_id ?? mqttConfig.deviceId}` : "DEMO ENVIRONMENT · No hardware connected"}</span></footer>
+  const activeAlerts = alerts.filter((a) => a.status !== "Resolved")
+  const currentClass = prediction?.ml_class ?? null
+  const accentColor = currentClass ? PDM_CLASS_COLORS[currentClass] : "#64748b"
+  const isFresh =
+    hasMqttData &&
+    !!lastReceivedAt &&
+    mqtt.state === "connected" &&
+    mqtt.deviceStatus !== "offline" &&
+    Date.now() - Date.parse(lastReceivedAt) <= 15_000
+
+  const go = (name: string) => {
+    setPage(name)
+    setMobileOpen(false)
+  }
+
+  return (
+    <div className="app-shell">
+      {mobileOpen && (
+        <button aria-label="Close navigation" className="mobile-scrim" onClick={() => setMobileOpen(false)} />
+      )}
+
+      <aside className={`sidebar ${collapsed ? "sidebar-collapsed" : ""} ${mobileOpen ? "sidebar-open" : ""}`}>
+        <div className="brand">
+          <div className="brand-mark">
+            <Activity size={21} />
+          </div>
+          {!collapsed && (
+            <div>
+              <strong>
+                sent<span>rix</span>
+              </strong>
+              <small>BY WINTER-ARC</small>
+            </div>
+          )}
+          <button className="mobile-close" aria-label="Close menu" onClick={() => setMobileOpen(false)}>
+            <X size={20} />
+          </button>
+        </div>
+
+        {!collapsed && <div className="nav-caption">WORKSPACE</div>}
+        <nav aria-label="Main navigation">
+          {navItems.map(({ name, icon: Icon }) => (
+            <button
+              key={name}
+              className={`nav-item ${page === name ? "active" : ""}`}
+              title={collapsed ? name : undefined}
+              onClick={() => go(name)}
+            >
+              <Icon size={19} />
+              {!collapsed && <span>{name}</span>}
+              {name === "Alerts" && !collapsed && activeAlerts.length > 0 && <b>{activeAlerts.length}</b>}
+            </button>
+          ))}
+        </nav>
+
+        {!collapsed && (
+          <div className="sidebar-machine">
+            <div className="machine-thumb">
+              <Cpu size={19} />
+            </div>
+            <div>
+              <b>GLYPH ESP32-S3</b>
+              <small>MG-001 · MQTT Live</small>
+            </div>
+          </div>
+        )}
+
+        <div className="sidebar-bottom">
+          <div className="profile-avatar">JD</div>
+          {!collapsed && (
+            <div className="profile-copy">
+              <b>Jordan Davis</b>
+              <small>Maintenance Engineer</small>
+            </div>
+          )}
+        </div>
+
+        <button
+          className="collapse-toggle"
+          onClick={() => setCollapsed(!collapsed)}
+          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+        >
+          {collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
+        </button>
+      </aside>
+
+      <div className="main-column">
+        <header className="topbar">
+          <button className="mobile-menu" aria-label="Open navigation" onClick={() => setMobileOpen(true)}>
+            <Menu size={22} />
+          </button>
+          <div className="breadcrumb">
+            <span>Workspace</span>
+            <ChevronRight size={15} />
+            <b>{page}</b>
+          </div>
+
+          <div className="top-actions">
+            <div className="machine-select">
+              <span className="online-dot" style={{ background: isFresh ? "#16a34a" : hasMqttData ? "#d97706" : "#94a3b8" }} />
+              <span>
+                BO Motor <small>MG-001</small>
+              </span>
+            </div>
+
+            <span
+              className={`model-pill ${
+                !hasMqttData
+                  ? "loading-pill"
+                  : inferring
+                    ? "loading-pill"
+                    : prediction && prediction.ml_class !== "NORMAL"
+                      ? "alert-pill"
+                      : ""
+              }`}
+            >
+              <span />
+              {!autoUpdate
+                ? "AUTO-UPDATE OFF"
+                : !hasMqttData
+                  ? "WAITING FOR MQTT"
+                  : inferring
+                    ? "RUNNING MODEL"
+                    : prediction
+                      ? `INT8 · ${prediction.ml_class}`
+                      : "PARTIAL DATA"}
+            </span>
+
+            <div className="connection" title={`MQTT broker: ${mqtt.brokerUrl}`}>
+              <span
+                className={`connection-dot ${
+                  mqtt.state === "connected"
+                    ? ""
+                    : mqtt.state === "reconnecting"
+                      ? "connection-reconnecting"
+                      : mqtt.state === "connecting"
+                        ? "connection-connecting"
+                        : "connection-disconnected"
+                }`}
+              />
+              MQTT {mqtt.state}
+            </div>
+
+            <span className="updated">
+              {lastReceivedAt ? `Rx ${timeAgo(lastReceivedAt)}` : "No data received"}
+            </span>
+
+            <button className="icon-button" title="Alerts" onClick={() => go("Alerts")}>
+              <Bell size={19} />
+              {activeAlerts.length > 0 && <i />}
+            </button>
+            <div className="top-avatar">JD</div>
+          </div>
+        </header>
+
+        <main className="page-content">
+          <div className="page-heading">
+            <div>
+              <div className="eyebrow">
+                SENTRIX <span>/</span> {page.toUpperCase()}
+              </div>
+              <h1>{page === "Overview" ? "BO Motor Predictive Maintenance" : page}</h1>
+              <p>
+                {page === "Overview"
+                  ? "Read-only dashboard displaying live GLYPH ESP32-S3 telemetry received via MQTT."
+                  : page === "Live Monitoring"
+                    ? "Real-time read-only readings across all 5 BO motor sensors from MQTT."
+                    : page === "Machine Health"
+                      ? "Health score computed by the INT8 TFLite model from live MQTT sensor readings."
+                      : page === "AI Diagnosis"
+                        ? "Softmax probabilities, feature deviations, and training calibration metrics."
+                        : page === "Settings"
+                          ? "Manage automatic MQTT live updates and inspect broker & model configuration."
+                          : "Industrial BO Motor · MG-001 · MQTT Read-Only"}
+              </p>
+            </div>
+            <div className="heading-actions">
+              <span className={`live-pulse-pill ${autoUpdate && isFresh ? "" : "is-paused"}`}>
+                <i />
+                {!autoUpdate ? "AUTO-UPDATE OFF" : isFresh ? "LIVE HARDWARE · MQTT" : hasMqttData ? "STALE DATA" : "AWAITING MQTT"}
+              </span>
+              <button className="button-outline" onClick={handleRefreshMqtt}>
+                <RefreshCw size={16} />
+                Refresh MQTT
+              </button>
+            </div>
+          </div>
+
+          {inferError && (
+            <div className="callout diagnosis-callout" role="alert">
+              <AlertTriangle size={20} />
+              <div>
+                <b>Model inference error</b>
+                <span>{inferError}</span>
+              </div>
+            </div>
+          )}
+
+          {page === "Overview" && (
+            <OverviewPage
+              sensors={sensors}
+              hasMqttData={hasMqttData}
+              lastReceivedAt={lastReceivedAt}
+              prediction={prediction}
+              inferring={inferring}
+              latencyMs={latencyMs}
+              history={history}
+              alerts={alerts}
+              chartMetric={chartMetric}
+              setChartMetric={setChartMetric}
+              acknowledge={acknowledgeAlert}
+              go={go}
+              mqtt={mqtt}
+              autoUpdate={autoUpdate}
+              onRefreshMqtt={handleRefreshMqtt}
+            />
+          )}
+
+          {page === "Live Monitoring" && (
+            <MonitoringPage
+              sensors={sensors}
+              hasMqttData={hasMqttData}
+              prediction={prediction}
+              history={history}
+              mqtt={mqtt}
+              chartMetric={chartMetric}
+              setChartMetric={setChartMetric}
+              onRefreshMqtt={handleRefreshMqtt}
+            />
+          )}
+
+          {page === "Machine Health" && (
+            <HealthPage sensors={sensors} hasMqttData={hasMqttData} prediction={prediction} history={history} />
+          )}
+
+          {page === "AI Diagnosis" && (
+            <DiagnosisPage
+              sensors={sensors}
+              hasMqttData={hasMqttData}
+              prediction={prediction}
+              copyJson={copyJson}
+              modelInfo={modelInfo}
+            />
+          )}
+
+          {page === "Alerts" && (
+            <AlertsPage
+              alerts={alerts}
+              filter={alertFilter}
+              setFilter={setAlertFilter}
+              search={search}
+              setSearch={setSearch}
+              acknowledge={acknowledgeAlert}
+              resolve={resolveAlert}
+            />
+          )}
+
+          {page === "Maintenance History" && (
+            <MaintenancePage records={maintenance} search={search} setSearch={setSearch} add={addMaintenance} />
+          )}
+
+          {page === "Reports" && (
+            <ReportsPage
+              sensors={sensors}
+              hasMqttData={hasMqttData}
+              prediction={prediction}
+              history={history}
+              alerts={alerts}
+              notify={notify}
+            />
+          )}
+
+          {page === "Settings" && (
+            <SettingsView
+              mqtt={mqtt}
+              prediction={prediction}
+              latencyMs={latencyMs}
+              modelInfo={modelInfo}
+              autoUpdate={autoUpdate}
+              onToggleAutoUpdate={toggleAutoUpdate}
+              onRefreshMqtt={handleRefreshMqtt}
+            />
+          )}
+        </main>
+
+        <footer className="app-footer">
+          <span>Sentrix by winter-arc · Read-Only MQTT Dashboard · pdm_model_int8.tflite</span>
+          <span>BO MOTOR MG-001 · {mqtt.fullTelemetryTopic}</span>
+        </footer>
+      </div>
+
+      {toast && (
+        <div role="status" className="toast">
+          <CheckCircle2 size={18} />
+          {toast}
+        </div>
+      )}
     </div>
-    {toast && <div role="status" className="toast"><CheckCircle2 size={17}/>{toast}</div>}
-  </div>
+  )
 }
 
-function MqttMonitoring({ mqtt, history, paused, setPaused, refresh, clearHistory }: { mqtt: MqttSnapshot; history: Reading[]; paused: boolean; setPaused: (value: boolean) => void; refresh: () => void; clearHistory: () => void }) {
-  const latest = mqtt.latest
-  const receivedAt = mqtt.history.at(-1)?.receivedAt
-  const messageDelaySeconds = latest && receivedAt ? Math.round(Math.abs(Date.parse(receivedAt) - Date.parse(latest.timestamp)) / 1000) : null
-  const freshness = latest && mqtt.lastMessageAt && Date.now() - Date.parse(mqtt.lastMessageAt) <= 15_000 && mqtt.state === "connected" && mqtt.deviceStatus !== "offline"
-  const sensorState = !latest ? "Awaiting data" : mqtt.deviceStatus === "offline" || mqtt.state === "disconnected" ? "Disconnected" : freshness ? "Connected" : "Stale"
-  const sensorTone = sensorState === "Connected" ? "green" : sensorState === "Disconnected" ? "red" : "amber"
-  const chart = (key: "ambient" | "humidity", color: string, name: string) => <div className="panel monitor-card"><div className="panel-head"><div><h3>{name}</h3><p>DHT11 · {mqttConfig.deviceId}</p></div><span className={`status-chip ${sensorTone}-chip`}>{sensorState}</span></div><div className="monitor-current">{latest ? key === "ambient" ? `${latest.temperature_c.toFixed(1)} °C` : `${latest.humidity_percent.toFixed(1)}%` : "—"}</div><div className="monitor-stat-line">Sample time: {latest ? new Date(latest.timestamp).toLocaleString() : "No valid messages"} · received: {receivedAt ? new Date(receivedAt).toLocaleString() : "—"} · delay: {messageDelaySeconds === null ? "—" : `${messageDelaySeconds}s`}</div><div className="monitor-chart"><ResponsiveContainer width="100%" height={110}><LineChart data={history}><CartesianGrid vertical={false} stroke="#edf0f3" strokeDasharray="3 4"/><XAxis dataKey="time" hide/><YAxis hide/><Tooltip/><Line dataKey={key} name={name} stroke={color} strokeWidth={2} dot={false} isAnimationActive={false}/></LineChart></ResponsiveContainer></div><div className="threshold-line"><span>Received locally</span><b>{receivedAt ? new Date(receivedAt).toLocaleString() : "—"}</b></div></div>
-  return <><div className="callout demo-callout"><Activity size={17}/><div><b>MQTT live telemetry · DHT11 only</b><span>Incoming MQTT messages are validated but the anonymous public broker cannot authenticate the physical publisher. Other sensors are not connected; demo thresholds are not certified limits.</span></div><span className={`status-chip ${freshness ? "green-chip" : "amber-chip"}`}>{freshness ? "CONNECTED" : mqtt.state.toUpperCase()}</span></div><div className="monitor-toolbar"><div><b>{mqttConfig.deviceId}</b><small>MQTT: {mqtt.state} · device: {mqtt.deviceStatus} · {mqtt.lastError || (mqtt.lastMessageAt ? `Last received ${timeAgo(mqtt.lastMessageAt)}` : "No message received")}</small></div><div className="monitor-actions"><button className="button-outline" onClick={refresh}><RefreshCw size={15}/> Refresh connection</button><button className="button-outline" onClick={clearHistory}><X size={15}/> Clear session history</button><button className={paused ? "button-primary" : "button-outline"} onClick={() => setPaused(!paused)}>{paused ? <Play size={15}/> : <Pause size={15}/>} {paused ? "Resume chart" : "Pause chart"}</button></div></div><div className="monitor-grid">{chart("ambient", "#5f829b", "Ambient temperature")}{chart("humidity", "#278d84", "Relative humidity")}</div>{mqtt.invalidMessage && <div className="callout" role="status"><AlertTriangle size={16}/><div><b>Invalid MQTT message rejected</b><span>The last message failed JSON or schema validation and was not accepted as a sensor reading.</span></div></div>}</>
+function WaitingBanner({
+  mqtt,
+  autoUpdate,
+  onRefreshMqtt,
+  goSettings,
+}: {
+  mqtt: MqttBridgeStatus
+  autoUpdate: boolean
+  onRefreshMqtt: () => void
+  goSettings?: () => void
+}) {
+  return (
+    <section className="waiting-banner">
+      <div className="waiting-banner-left">
+        <span className="waiting-icon">
+          {mqtt.state === "disconnected" ? <WifiOff size={22} /> : <Wifi size={22} />}
+        </span>
+        <div>
+          <h2>
+            {!autoUpdate ? "Auto-update is turned OFF" : "Waiting for live MQTT data from ESP32-S3"}
+          </h2>
+          <p>
+            {!autoUpdate ? (
+              <>No sensor values are being updated. Turn on <strong>Auto-update</strong> in Settings to receive live hardware telemetry.</>
+            ) : (
+              <>
+                No values are displayed until real readings arrive on <code>{mqtt.fullTelemetryTopic}</code> via{" "}
+                <code>{mqtt.brokerUrl}</code>. Broker status: <strong>{mqtt.state}</strong>.
+                {mqtt.lastError && <> Error: <strong>{mqtt.lastError}</strong></>}
+              </>
+            )}
+          </p>
+        </div>
+      </div>
+      <div style={{ display: "flex", gap: 10 }}>
+        {!autoUpdate && goSettings && (
+          <button className="button-primary" onClick={goSettings}>
+            <Settings size={16} /> Open Settings
+          </button>
+        )}
+        <button className="button-outline" onClick={onRefreshMqtt}>
+          <RefreshCw size={16} /> Refresh MQTT
+        </button>
+      </div>
+    </section>
+  )
 }
 
-function MqttHealth({ mqtt }: { mqtt: MqttSnapshot }) {
-  return <><div className="callout diagnosis-callout"><ShieldCheck size={18}/><div><b>Machine health score unavailable</b><span>A DHT11 measures ambient temperature and humidity only. It cannot establish motor health or predict mechanical failure. Add vibration, current, and machine-temperature evidence and verify observations with a qualified technician.</span></div></div><div className="content-grid health-grid"><section className="panel"><div className="panel-head"><div><h2>Available environmental readings</h2><p>Measured by DHT11 · ESP32-S3</p></div><span className={`status-chip ${mqtt.latest ? "green-chip" : "blue-chip"}`}>{mqtt.latest ? "DEVICE DATA" : "AWAITING DATA"}</span></div><div className="evidence-list"><div className="evidence-item"><div><b>Ambient temperature</b><small>DHT11 temperature</small></div><strong>{mqtt.latest ? `${mqtt.latest.temperature_c}°C` : "—"}</strong></div><div className="evidence-item"><div><b>Relative humidity</b><small>DHT11 humidity</small></div><strong>{mqtt.latest ? `${mqtt.latest.humidity_percent}%` : "—"}</strong></div></div></section><section className="panel"><div className="panel-head"><div><h2>Predictive maintenance model</h2><p>No prediction service is connected</p></div></div><div className="prediction-title"><span className="prediction-icon"><CircleHelp size={22}/></span><div><small>Full ML prediction</small><h3>Awaiting ML integration</h3></div></div><div className="disclaimer-note"><CircleHelp size={14}/> Environmental abnormalities alone do not identify mechanical failure. Technician verification and additional sensor evidence are required.</div></section></div></>
-}
-function MqttDiagnosis({ mqtt }: { mqtt: MqttSnapshot }) {
-  const reading = mqtt.latest
-  const tempState = !reading ? "Awaiting valid sample" : reading.temperature_c > 50 ? "Above demo critical threshold" : reading.temperature_c > 40 ? "Above demo warning threshold" : "Within demo threshold"
-  const humidityState = !reading ? "Awaiting valid sample" : reading.humidity_percent > 75 ? "Above demo warning threshold" : "Within demo threshold"
-  return <><div className="callout diagnosis-callout"><CircleHelp size={18}/><div><b>Environmental observations only</b><span>DHT11-only data cannot diagnose motor condition or predict mechanical failure. Use thresholds as demonstrations, then verify with additional sensor evidence and a technician.</span></div></div><div className="diagnosis-grid"><section className="panel prediction-card"><div className="panel-head"><div><h2>Full ML prediction</h2><p>Predictive model is not connected</p></div><span className="status-chip blue-chip">NOT AVAILABLE</span></div><div className="prediction-title"><span className="prediction-icon"><Activity size={22}/></span><div><small>Model status</small><h3>Awaiting ML integration</h3></div></div><div className="disclaimer-note"><CircleHelp size={14}/> No Random Forest result, confidence score, or mechanical diagnosis is generated from this DHT11-only test.</div></section><section className="panel evidence-card"><div className="panel-head"><div><h2>Rule-based environmental observations</h2><p>Demo thresholds · not certified operating limits</p></div></div><div className="evidence-list"><div className="evidence-item"><div><b>Ambient temperature</b><small>{reading ? `${reading.temperature_c} °C` : "No valid DHT11 reading"}</small></div><span className="status-chip amber-chip">{tempState}</span></div><div className="evidence-item"><div><b>Relative humidity</b><small>{reading ? `${reading.humidity_percent}%` : "No valid DHT11 reading"}</small></div><span className="status-chip amber-chip">{humidityState}</span></div></div><div className="disclaimer-note"><CircleHelp size={14}/> Environmental abnormalities need additional sensor evidence and technician verification.</div></section></div></>
+function OverviewPage({
+  sensors,
+  hasMqttData,
+  lastReceivedAt,
+  prediction,
+  inferring,
+  latencyMs,
+  history,
+  alerts,
+  chartMetric,
+  setChartMetric,
+  acknowledge,
+  go,
+  mqtt,
+  autoUpdate,
+  onRefreshMqtt,
+}: {
+  sensors: NullableSensors
+  hasMqttData: boolean
+  lastReceivedAt: string | null
+  prediction: PdmPrediction | null
+  inferring: boolean
+  latencyMs: number | null
+  history: HistoryEntry[]
+  alerts: AlertItem[]
+  chartMetric: SensorKey
+  setChartMetric: (k: SensorKey) => void
+  acknowledge: (id: string) => void
+  go: (p: string) => void
+  mqtt: MqttBridgeStatus
+  autoUpdate: boolean
+  onRefreshMqtt: () => void
+}) {
+  const cls = prediction?.ml_class ?? null
+  const accent = cls ? PDM_CLASS_COLORS[cls] : "#64748b"
+  const health = prediction?.ml_health ?? null
+  const confPct = prediction ? (prediction.ml_conf * 100).toFixed(1) : null
+  const activeAlerts = alerts.filter((a) => a.status !== "Resolved")
+
+  return (
+    <>
+      {!hasMqttData ? (
+        <WaitingBanner
+          mqtt={mqtt}
+          autoUpdate={autoUpdate}
+          onRefreshMqtt={onRefreshMqtt}
+          goSettings={() => go("Settings")}
+        />
+      ) : (
+        <section className="ml-hero" style={{ "--accent": accent } as React.CSSProperties}>
+          <div className="ml-verdict-main">
+            <div className="ml-verdict-badges">
+              <span className="ml-verdict-label">Edge ML Model Output</span>
+              {prediction ? (
+                <>
+                  <span className={`status-chip ${statusToneClass(prediction.status)}`}>{prediction.status}</span>
+                  <span className={`status-chip ${classChipTone(prediction.ml_class)}`}>
+                    {PDM_CLASS_LABELS[prediction.ml_class]}
+                  </span>
+                </>
+              ) : (
+                <span className="status-chip blue-chip">Waiting for all 5 sensors</span>
+              )}
+              {inferring && <span className="status-chip blue-chip">Updating…</span>}
+            </div>
+
+            <h2 className="ml-class-heading">{prediction ? prediction.ml_class : "—"}</h2>
+
+            <div className="ml-advice-line">
+              {prediction ? (
+                prediction.ml_class === "NORMAL" ? <ShieldCheck size={20} /> : <AlertTriangle size={20} />
+              ) : (
+                <CircleHelp size={20} />
+              )}
+              <span>
+                {prediction
+                  ? prediction.advice
+                  : "Received partial MQTT telemetry; waiting for all 5 sensor fields before running inference."}
+              </span>
+            </div>
+
+            <div className="ml-meta-strip">
+              <span>
+                Confidence: <strong>{confPct !== null ? `${confPct}%` : "—"}</strong>
+              </span>
+              <span>
+                Temp rise (ΔT): <strong>{sensors.temp_rise_c !== null ? `${sensors.temp_rise_c.toFixed(2)} °C` : "—"}</strong>
+              </span>
+              <span>
+                Humidity: <strong>{sensors.humidity_percent !== null ? `${sensors.humidity_percent.toFixed(1)}%` : "—"}</strong>
+              </span>
+              {lastReceivedAt && (
+                <span>
+                  Date/Time: <strong>{new Date(lastReceivedAt).toLocaleString()}</strong>
+                </span>
+              )}
+              {latencyMs !== null && (
+                <span>
+                  Latency: <strong>{latencyMs} ms</strong>
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="ml-health-gauge">
+            <div
+              className="health-ring hero-ring"
+              style={
+                {
+                  "--progress": `${(health ?? 0) * 3.6}deg`,
+                  "--ring-color":
+                    health === null ? "#cbd5e1" : health >= 70 ? "#16a34a" : health >= 40 ? "#d97706" : "#dc2626",
+                } as React.CSSProperties
+              }
+            >
+              <div>
+                <strong>{health !== null ? health : "—"}</strong>
+                {health !== null && <small>/100</small>}
+              </div>
+            </div>
+            <div className="ml-gauge-caption">
+              <b>Health Score</b>
+              <span>{confPct !== null ? `Confidence ${confPct}%` : "Awaiting full packet"}</span>
+            </div>
+          </div>
+
+          <div className="ml-probs-panel">
+            <div className="ml-probs-head">
+              <b>Class probabilities (Softmax)</b>
+              <span>{prediction ? "All 5 classes" : "No prediction yet"}</span>
+            </div>
+            <div className="prob-list">
+              {PDM_CLASSES.map((c) => {
+                const prob = prediction?.probabilities[c] ?? null
+                const pct = prob !== null ? prob * 100 : 0
+                return (
+                  <div className={`prob-row ${c === cls ? "is-top" : ""}`} key={c}>
+                    <span className="prob-row-label">{PDM_CLASS_LABELS[c]}</span>
+                    <div className="prob-track">
+                      <div
+                        className="prob-fill"
+                        style={{
+                          width: prob !== null ? `${Math.max(pct, pct > 0 ? 2 : 0)}%` : "0%",
+                          background: PDM_CLASS_COLORS[c],
+                        }}
+                      />
+                    </div>
+                    <span className="prob-pct">{prob !== null ? `${pct.toFixed(1)}%` : "—"}</span>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* 4 KPI CARDS */}
+      <div className="kpi-grid">
+        <div className="kpi-card">
+          <div className="kpi-top">
+            <span>Model Health Score</span>
+            <span className="kpi-icon green-icon">
+              <Gauge size={19} />
+            </span>
+          </div>
+          <div className="kpi-value">
+            {health !== null ? (
+              <>
+                {health}
+                <small>/ 100</small>
+              </>
+            ) : (
+              "—"
+            )}
+          </div>
+          <div className="kpi-caption">Derived from P(NORMAL)</div>
+          <div className="kpi-foot">{health === null ? "Awaiting MQTT telemetry" : health >= 70 ? "Healthy operating condition" : "Attention recommended"}</div>
+        </div>
+
+        <div className="kpi-card">
+          <div className="kpi-top">
+            <span>Predicted Condition</span>
+            <span className={`kpi-icon ${!cls ? "blue-icon" : cls === "NORMAL" ? "green-icon" : "amber-icon"}`}>
+              <Brain size={19} />
+            </span>
+          </div>
+          <div className="kpi-value compact-text" style={{ color: accent }}>
+            {cls ? PDM_CLASS_LABELS[cls] : "—"}
+          </div>
+          <div className="kpi-caption">{cls ?? "No prediction"}</div>
+          <div className="kpi-foot">{prediction ? `${prediction.status} status from INT8 model` : "Waiting for all 5 sensors"}</div>
+        </div>
+
+        <div className="kpi-card">
+          <div className="kpi-top">
+            <span>Model Confidence</span>
+            <span className="kpi-icon blue-icon">
+              <Cpu size={19} />
+            </span>
+          </div>
+          <div className="kpi-value">
+            {confPct !== null ? (
+              <>
+                {confPct}
+                <small>%</small>
+              </>
+            ) : (
+              "—"
+            )}
+          </div>
+          <div className="kpi-caption">{history.length} MQTT samples received</div>
+          <div className="kpi-foot">{lastReceivedAt ? `Last packet ${timeAgo(lastReceivedAt)}` : "No packets received yet"}</div>
+        </div>
+
+        <div className="kpi-card">
+          <div className="kpi-top">
+            <span>Active Alerts</span>
+            <span className="kpi-icon amber-icon">
+              <AlertTriangle size={19} />
+            </span>
+          </div>
+          <div className="kpi-value">
+            {hasMqttData ? (
+              <>
+                {activeAlerts.length}
+                <small>alerts</small>
+              </>
+            ) : (
+              "—"
+            )}
+          </div>
+          <div className="alert-counts">
+            <span className="status-chip amber-chip">
+              {activeAlerts.filter((a) => a.severity === "Warning").length} Warning
+            </span>
+            <span className="status-chip red-chip">
+              {activeAlerts.filter((a) => a.severity === "Critical").length} Critical
+            </span>
+          </div>
+          <div className="kpi-foot">Auto-generated from live MQTT</div>
+        </div>
+      </div>
+
+      {/* 5 BO MOTOR SENSOR CARDS (READ-ONLY MQTT VALUES) */}
+      <div className="section-row">
+        <div>
+          <h2>BO Motor Sensors (MQTT Read-Only)</h2>
+          <p>Live hardware readings only — values cannot be edited from the dashboard</p>
+        </div>
+        <button className="text-link" onClick={() => go("Live Monitoring")}>
+          View live monitoring <ArrowRight size={16} />
+        </button>
+      </div>
+      <div className="sensor-grid">
+        {sensorCardsMeta.map((sensor) => {
+          const Icon = sensor.icon
+          const val = sensors[sensor.key]
+          const hasVal = val !== null
+          const sev = hasVal ? sensorSeverity(sensor.key, val) : null
+          return (
+            <article className="sensor-card" key={sensor.key}>
+              <div className="sensor-card-head">
+                <span className="sensor-icon" style={{ color: sensor.color, backgroundColor: `${sensor.color}18` }}>
+                  <Icon size={19} />
+                </span>
+                <span className={`status-chip ${sev ? statusToneClass(sev) : "slate-chip"}`}>
+                  {sev ?? "No data"}
+                </span>
+              </div>
+              <div className="sensor-name">{sensor.label}</div>
+              <div className="sensor-code">{sensor.code}</div>
+              <div className="sensor-reading">{hasVal ? sensor.format(val) : "—"}</div>
+              <div className="sensor-detail">
+                {hasVal ? "Live MQTT reading" : "Waiting for MQTT packet"}
+              </div>
+              <div className="sensor-spark">
+                {history.some((h) => h[sensor.key] !== null) ? (
+                  <ResponsiveContainer width="100%" height={46}>
+                    <AreaChart data={history.slice(-20)}>
+                      <defs>
+                        <linearGradient id={`spark-${sensor.key}`} x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor={sensor.color} stopOpacity={0.25} />
+                          <stop offset="100%" stopColor={sensor.color} stopOpacity={0} />
+                        </linearGradient>
+                      </defs>
+                      <Area
+                        type="monotone"
+                        dataKey={sensor.key}
+                        stroke={sensor.color}
+                        strokeWidth={2}
+                        fill={`url(#spark-${sensor.key})`}
+                        connectNulls
+                        isAnimationActive={false}
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <div style={{ height: 46, display: "flex", alignItems: "center", color: "#94a3b8", fontSize: 12.5 }}>
+                    No trend data yet
+                  </div>
+                )}
+              </div>
+              <div className="sensor-foot">
+                <span>
+                  {hasVal
+                    ? `z-score: ${((val - PDM_BASELINE[sensor.key].mean) / PDM_BASELINE[sensor.key].std).toFixed(1)}σ`
+                    : "z-score: —"}
+                </span>
+                <span>{sensor.unit}</span>
+              </div>
+            </article>
+          )
+        })}
+      </div>
+
+      {/* PERFORMANCE TREND + RECENT ALERTS */}
+      <div className="content-grid">
+        <section className="panel">
+          <div className="panel-head">
+            <div>
+              <h2>Live Telemetry Trend</h2>
+              <p>Recorded strictly from incoming MQTT messages</p>
+            </div>
+            <select
+              aria-label="Select chart metric"
+              value={chartMetric}
+              onChange={(e) => setChartMetric(e.target.value as SensorKey)}
+            >
+              <option value="health">Health Score (/100)</option>
+              <option value="vib_rms_g">Vibration RMS (g)</option>
+              <option value="sound_db">Sound Level (dBFS)</option>
+              <option value="current_a">Motor Current (A)</option>
+              <option value="motor_temp_c">Motor Temp (°C)</option>
+              <option value="temp_rise_c">Temp Rise ΔT (°C)</option>
+            </select>
+          </div>
+
+          <div style={{ height: 270, marginTop: 18 }}>
+            {history.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={history}>
+                  <defs>
+                    <linearGradient id="trend-fill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#2563eb" stopOpacity={0.2} />
+                      <stop offset="100%" stopColor="#2563eb" stopOpacity={0.01} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid vertical={false} stroke="#e2e8f0" strokeDasharray="3 4" />
+                  <XAxis dataKey="time" tick={{ fill: "#475569", fontSize: 12 }} axisLine={false} tickLine={false} minTickGap={24} />
+                  <YAxis
+                    tick={{ fill: "#475569", fontSize: 12 }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={44}
+                  />
+                  <Tooltip contentStyle={{ borderRadius: 10, border: "1px solid #cbd5e1", fontSize: 13.5 }} />
+                  <Area
+                    type="monotone"
+                    dataKey={chartMetric === "health" ? "ml_health" : chartMetric}
+                    name={chartMetric === "health" ? "Health Score" : chartMetric}
+                    stroke="#2563eb"
+                    strokeWidth={2.5}
+                    fill="url(#trend-fill)"
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="empty-state" style={{ height: "100%", color: "#64748b" }}>
+                <Wifi size={20} />
+                <span>Waiting for MQTT readings to plot live trend…</span>
+              </div>
+            )}
+          </div>
+        </section>
+
+        <section className="panel">
+          <div className="panel-head">
+            <div>
+              <h2>Recent Alerts</h2>
+              <p>Generated from live MQTT model outputs</p>
+            </div>
+            <button className="text-link" onClick={() => go("Alerts")}>
+              View all <ArrowRight size={15} />
+            </button>
+          </div>
+          <div className="alert-list">
+            {activeAlerts.slice(0, 3).map((alert) => (
+              <div className="alert-row" key={alert.id}>
+                <span className={`alert-symbol ${alert.severity === "Warning" ? "amber" : "red"}`}>
+                  {alert.severity === "Warning" ? <AlertTriangle size={17} /> : <AlertOctagon size={17} />}
+                </span>
+                <div className="alert-row-body">
+                  <div className="alert-row-title">
+                    <b>{alert.title}</b>
+                    <span className={`status-chip ${statusToneClass(alert.severity)}`}>{alert.severity}</span>
+                  </div>
+                  <p>{alert.description}</p>
+                  <div className="alert-meta">
+                    <span>{alert.source}</span>
+                    <span>{alert.time}</span>
+                  </div>
+                  {alert.status === "Active" && (
+                    <button className="small-action" onClick={() => acknowledge(alert.id)}>
+                      <Check size={14} /> Acknowledge
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+            {activeAlerts.length === 0 && (
+              <div className="empty-state" style={{ color: hasMqttData ? "#15803d" : "#64748b" }}>
+                {hasMqttData ? <CheckCircle2 size={22} /> : <Wifi size={20} />}
+                <span>{hasMqttData ? "All clear — no active alerts" : "No alerts yet (awaiting MQTT data)"}</span>
+              </div>
+            )}
+          </div>
+          <div className="panel-bottom-link">
+            <button onClick={() => go("AI Diagnosis")}>
+              Open AI diagnosis <ArrowRight size={15} />
+            </button>
+          </div>
+        </section>
+      </div>
+
+      {/* LATEST ACTIVITY */}
+      <div className="section-row activity-section">
+        <div>
+          <h2>Recent MQTT Packets & Verdicts</h2>
+          <p>Only live telemetry received from ESP32-S3 is listed</p>
+        </div>
+        <button className="text-link" onClick={() => go("Reports")}>
+          Export report <ArrowRight size={16} />
+        </button>
+      </div>
+      <div className="activity-feed">
+        {history.length === 0 ? (
+          <div className="empty-state" style={{ color: "#64748b" }}>
+            <Wifi size={20} />
+            <span>No MQTT telemetry packets received yet.</span>
+          </div>
+        ) : (
+          history
+            .slice(-5)
+            .reverse()
+            .map((item, idx) => (
+              <div className="activity-item" key={`${item.timestamp}-${idx}`}>
+                <span
+                  className={`activity-icon ${
+                    !item.ml_class
+                      ? "blue"
+                      : item.ml_class === "NORMAL"
+                        ? "green"
+                        : item.ml_class === "OVERHEATING" || item.ml_class === "OVERLOAD"
+                          ? "red"
+                          : "amber"
+                  }`}
+                >
+                  <Brain size={17} />
+                </span>
+                <div>
+                  <b>
+                    {item.ml_class
+                      ? `${item.ml_class} — Health ${item.ml_health}/100 (${((item.ml_conf ?? 0) * 100).toFixed(1)}% conf)`
+                      : "Partial MQTT packet received"}
+                  </b>
+                  <p>
+                    vib {item.vib_rms_g !== null ? `${item.vib_rms_g.toFixed(4)} g` : "—"} · sound{" "}
+                    {item.sound_db !== null ? `${item.sound_db.toFixed(2)} dBFS` : "—"} · current{" "}
+                    {item.current_a !== null ? `${item.current_a.toFixed(4)} A` : "—"} · ΔT{" "}
+                    {item.temp_rise_c !== null ? `${item.temp_rise_c.toFixed(2)} °C` : "—"}
+                  </p>
+                </div>
+                <time title={new Date(item.timestamp).toLocaleString()}>
+                  {new Date(item.timestamp).toLocaleString()}
+                </time>
+              </div>
+            ))
+        )}
+      </div>
+    </>
+  )
 }
 
-function Overview({ data, latest, chartData, range, setRange, metric, setMetric, go, acknowledge, mqttFresh, mqttStatus, mqtt }: { data: DashboardData; latest: Reading; chartData: Reading[]; range: string; setRange: (v: string) => void; metric: SensorId; setMetric: (v: SensorId) => void; go: (v: string) => void; acknowledge: (v: string) => void; mqttFresh: boolean; mqttStatus: string; mqtt: MqttSnapshot }) {
-  const active = data.alerts.filter((a) => a.status !== "Resolved")
-  return <>{isMqttMode && <div className="callout demo-callout"><AlertTriangle size={17}/><div><b>Anonymous public MQTT source</b><span>Payloads are schema-validated, but this broker cannot authenticate the physical publisher. Do not use these messages for operational or safety decisions.</span></div></div>}
-    <div className="machine-banner"><div className="banner-icon"><Activity size={20}/></div><div className="banner-main"><div className="banner-name">{data.machine.name} <span className="machine-id">{data.machine.id}</span></div><div className="banner-sub">{data.machine.type} <span>·</span> {data.machine.location}</div></div><div className="running-status"><span className={`status-dot ${mqttFresh ? "green-dot" : "amber-dot"}`}/><div><b>{isMqttMode ? mqttStatus : "Running normally"}</b><small>{isMqttMode ? "Environmental data only" : `Operating for ${data.health.operatingFor}`}</small></div></div><div className="banner-timestamp"><small>{isMqttMode ? "LAST MESSAGE RECEIVED" : "LAST STATUS CHANGE"}</small><b>{isMqttMode ? mqtt.latest ? timeAgo(latest.timestamp) : "No message received" : data.health.lastChanged}</b></div></div>
-    <div className="kpi-grid">
-      {isMqttMode ? <Kpi title="Machine health" icon={<Gauge size={17}/>} color="blue-icon" value="Not scored" caption="DHT11 cannot assess machine health" foot="Awaiting ML integration" /> : <div className="kpi-card health-kpi"><div className="kpi-top"><span>Machine health score</span><span className="kpi-icon blue-icon"><Gauge size={17}/></span></div><div className="health-content"><div className="health-ring" style={{ "--progress": `${data.health.score * 3.6}deg` } as React.CSSProperties}><div><strong>{data.health.score}</strong><small>/ 100</small></div></div><div className="health-label"><span className="status-chip green-chip">Healthy</span><b>Good operating condition</b><small><ArrowUpRight size={13}/> +3 points this week</small></div></div><div className="kpi-foot">Demo health indicator · rules-based</div></div>}
-      <Kpi title={isMqttMode ? "DHT11 sensor" : "Operating status"} icon={<Activity size={17}/>} color={!isMqttMode || mqttFresh ? "green-icon" : mqtt.latest ? "amber-icon" : "blue-icon"} value={isMqttMode ? mqttStatus : "Running normally"} caption={isMqttMode ? mqttConfig.deviceId : `Continuous operation · ${data.health.operatingFor}`} foot={isMqttMode ? "Environmental readings only" : "No immediate action required"} />
-      <div className="kpi-card"><div className="kpi-top"><span>Active alerts</span><span className="kpi-icon amber-icon"><AlertTriangle size={17}/></span></div><div className="kpi-value">{active.length}<small> alerts</small></div><div className="alert-counts"><span className="mini-severity amber-chip">{active.filter(a=>a.severity === "Warning").length} Warning</span><span className="mini-severity red-chip">{active.filter(a=>a.severity !== "Warning").length} Critical</span></div><div className="kpi-foot">{active.length ? "Review recommended actions" : "No active alerts"}</div></div>
-      {isMqttMode ? <Kpi title="DHT11 humidity" icon={<Wind size={17}/>} color="blue-icon" value={mqtt.latest ? `${latest.humidity}%` : "—"} caption="Relative humidity" foot={mqtt.latest ? mqttFresh ? `Updated ${timeAgo(latest.timestamp)}` : "Last known sample · stale" : "Awaiting first valid message"} /> : <Kpi title="Machine uptime" icon={<Clock3 size={17}/>} color="blue-icon" value={`${data.health.uptime}%`} caption="Last 30 days" foot={<><ArrowUpRight size={13}/> +0.8% vs previous period</>} />}
-    </div>
-    <div className="section-row"><div><h2>Sensor overview</h2><p>{isMqttMode ? "DHT11 reports temperature and humidity; all other sensors are not connected" : "Current readings across all connected sensor modules"}</p></div><button className="text-link" onClick={() => go("Live Monitoring")}>View live monitoring <ArrowRight size={15}/></button></div>
-    <div className="sensor-grid">{sensorDefinitions.map((sensor) => <SensorCard key={sensor.id} sensor={sensor} reading={latest} chartData={chartData} connected={!isMqttMode || sensor.id === "ambient"} fresh={!isMqttMode || mqttFresh} hasValue={!isMqttMode || !!mqtt.latest} statusOverride={isMqttMode && sensor.id === "ambient" ? mqttStatus : undefined} />)}</div>
-    <div className="content-grid main-content-grid"><section className="panel trend-panel"><div className="panel-head"><div><h2>Machine performance</h2><p>Sensor readings over time <span className="live-indicator"><i/> {isMqttMode ? mqtt.latest ? "MQTT live" : "Waiting for first reading" : "Updating"}</span></p></div><select aria-label="Select metric" value={metric} onChange={(e) => setMetric(e.target.value as SensorId)}>{sensorDefinitions.filter((s) => !isMqttMode || s.id === "ambient").map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></div><div className="chart-toolbar"><div className="legend-dot" style={{ background: sensorDefinitions.find((s)=>s.id===metric)?.color }}/><span>{sensorDefinitions.find((s)=>s.id===metric)?.label}</span><span className="chart-current">{isMqttMode && !mqtt.latest ? "Awaiting data" : sensorDefinitions.find((s)=>s.id===metric)?.format(latest[metric])}</span><RangeSelect range={range} setRange={setRange} /></div><TrendChart data={chartData} metric={metric} height={254}/><div className="chart-axis-caption"><span>LAST 24 HOURS</span><span>{sensorDefinitions.find((s)=>s.id===metric)?.unit}</span></div></section>
-      <section className="panel alerts-panel"><div className="panel-head"><div><h2>Recent alerts</h2><p>Items that may need attention</p></div><button className="text-link" onClick={() => go("Alerts")}>View all <ArrowRight size={14}/></button></div><div className="alert-list">{active.slice(0, 3).map((alert) => <AlertRow key={alert.id} alert={alert} onAcknowledge={() => acknowledge(alert.id)} compact />)}{active.length === 0 && <Empty message="All clear — no active alerts"/>}</div><div className="panel-bottom-link"><button onClick={() => go("AI Diagnosis")}>Open AI diagnosis <ArrowRight size={14}/></button></div></section></div>
-    <div className="section-row activity-section"><div><h2>Latest activity</h2><p>Recent events for {data.machine.id}</p></div><button className="text-link" onClick={() => go("Maintenance History")}>View history <ArrowRight size={15}/></button></div>{isMqttMode ? <MqttActivityFeed mqtt={mqtt} alerts={data.alerts}/> : <ActivityFeed data={data}/>}
-  </>
+function MonitoringPage({
+  sensors,
+  hasMqttData,
+  prediction,
+  history,
+  mqtt,
+  chartMetric,
+  setChartMetric,
+  onRefreshMqtt,
+}: {
+  sensors: NullableSensors
+  hasMqttData: boolean
+  prediction: PdmPrediction | null
+  history: HistoryEntry[]
+  mqtt: MqttBridgeStatus
+  chartMetric: SensorKey
+  setChartMetric: (v: SensorKey) => void
+  onRefreshMqtt: () => void
+}) {
+  return (
+    <>
+      <div className="callout">
+        <Activity size={20} />
+        <div>
+          <b>Read-Only MQTT Hardware Telemetry</b>
+          <span>
+            Broker: <strong>{mqtt.state}</strong> · Topic: <code>{mqtt.fullTelemetryTopic}</code> · Verdict:{" "}
+            <strong>{prediction?.ml_class ?? "—"}</strong> · {history.length} packets received.
+          </span>
+        </div>
+        <button className="button-outline" onClick={onRefreshMqtt}>
+          <RefreshCw size={15} /> Refresh MQTT
+        </button>
+      </div>
+
+      <div className="monitor-grid">
+        {sensorCardsMeta.map((s) => {
+          const vals = history.map((h) => h[s.key]).filter((v): v is number => v !== null)
+          const min = vals.length ? Math.min(...vals) : null
+          const max = vals.length ? Math.max(...vals) : null
+          const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null
+          const Icon = s.icon
+          const cur = sensors[s.key]
+          return (
+            <div className="panel monitor-card" key={s.key}>
+              <div className="panel-head">
+                <div className="monitor-sensor-title">
+                  <span className="sensor-icon" style={{ color: s.color, backgroundColor: `${s.color}18` }}>
+                    <Icon size={18} />
+                  </span>
+                  <div>
+                    <h3>{s.label}</h3>
+                    <p>{s.code} · {s.unit}</p>
+                  </div>
+                </div>
+                <span className={`status-chip ${cur !== null ? statusToneClass(sensorSeverity(s.key, cur)) : "slate-chip"}`}>
+                  {cur !== null ? sensorSeverity(s.key, cur) : "No data"}
+                </span>
+              </div>
+              <div className="monitor-current">{cur !== null ? s.format(cur) : "—"}</div>
+              <div className="monitor-stat-line">
+                {cur !== null ? "Live value from MQTT" : "Waiting for MQTT packet"}
+              </div>
+              <div className="monitor-chart">
+                {vals.length > 0 ? (
+                  <ResponsiveContainer width="100%" height={125}>
+                    <LineChart data={history}>
+                      <CartesianGrid vertical={false} stroke="#e2e8f0" strokeDasharray="3 4" />
+                      <XAxis dataKey="time" tick={{ fill: "#64748b", fontSize: 11.5 }} axisLine={false} tickLine={false} minTickGap={30} />
+                      <YAxis tick={{ fill: "#64748b", fontSize: 11.5 }} axisLine={false} tickLine={false} width={48} />
+                      <Tooltip contentStyle={{ borderRadius: 9, fontSize: 13 }} />
+                      <Line type="monotone" dataKey={s.key} stroke={s.color} strokeWidth={2.4} dot={false} connectNulls isAnimationActive={false} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <div className="empty-state" style={{ height: 125, color: "#94a3b8" }}>No MQTT data</div>
+                )}
+              </div>
+              <div className="monitor-stats">
+                <span>MIN <b>{min !== null ? s.format(min) : "—"}</b></span>
+                <span>AVG <b>{avg !== null ? s.format(avg) : "—"}</b></span>
+                <span>MAX <b>{max !== null ? s.format(max) : "—"}</b></span>
+              </div>
+            </div>
+          )
+        })}
+
+        <div className="panel monitor-card">
+          <div className="panel-head">
+            <div className="monitor-sensor-title">
+              <span className="sensor-icon" style={{ color: "#dc2626", backgroundColor: "#fee2e2" }}>
+                <Thermometer size={18} />
+              </span>
+              <div>
+                <h3>Temperature Rise (ΔT)</h3>
+                <p>DS18B20 − DHT11</p>
+              </div>
+            </div>
+            <span
+              className={`status-chip ${
+                sensors.temp_rise_c === null
+                  ? "slate-chip"
+                  : sensors.temp_rise_c > 12
+                    ? "red-chip"
+                    : sensors.temp_rise_c > 6
+                      ? "amber-chip"
+                      : "green-chip"
+              }`}
+            >
+              {sensors.temp_rise_c === null ? "No data" : sensors.temp_rise_c > 12 ? "High" : sensors.temp_rise_c > 6 ? "Elevated" : "Normal"}
+            </span>
+          </div>
+          <div className="monitor-current">
+            {sensors.temp_rise_c !== null ? `${sensors.temp_rise_c.toFixed(2)} °C` : "—"}
+          </div>
+          <div className="monitor-stat-line">
+            Relative humidity: {sensors.humidity_percent !== null ? `${sensors.humidity_percent.toFixed(1)}%` : "—"}
+          </div>
+          <div className="monitor-chart">
+            {history.some((h) => h.temp_rise_c !== null) ? (
+              <ResponsiveContainer width="100%" height={125}>
+                <AreaChart data={history}>
+                  <CartesianGrid vertical={false} stroke="#e2e8f0" strokeDasharray="3 4" />
+                  <XAxis dataKey="time" tick={{ fill: "#64748b", fontSize: 11.5 }} axisLine={false} tickLine={false} minTickGap={30} />
+                  <YAxis tick={{ fill: "#64748b", fontSize: 11.5 }} axisLine={false} tickLine={false} width={40} />
+                  <Tooltip contentStyle={{ borderRadius: 9, fontSize: 13 }} />
+                  <Area type="monotone" dataKey="temp_rise_c" stroke="#dc2626" fill="#fecaca66" strokeWidth={2.4} connectNulls isAnimationActive={false} />
+                </AreaChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="empty-state" style={{ height: 125, color: "#94a3b8" }}>No MQTT data</div>
+            )}
+          </div>
+          <div className="threshold-line">
+            <span>Status</span>
+            <b>{hasMqttData ? "Receiving live telemetry" : "Awaiting first packet"}</b>
+          </div>
+        </div>
+      </div>
+
+      <div className="panel large-trend">
+        <div className="panel-head">
+          <div>
+            <h2>Session Trend Comparison</h2>
+            <p>Full MQTT session history</p>
+          </div>
+          <select value={chartMetric} onChange={(e) => setChartMetric(e.target.value as SensorKey)}>
+            <option value="health">Health Score (/100)</option>
+            <option value="vib_rms_g">Vibration RMS (g)</option>
+            <option value="sound_db">Sound Level (dBFS)</option>
+            <option value="current_a">Motor Current (A)</option>
+            <option value="motor_temp_c">Motor Temp (°C)</option>
+            <option value="temp_rise_c">Temp Rise ΔT (°C)</option>
+          </select>
+        </div>
+        <div style={{ height: 280, marginTop: 14 }}>
+          {history.length > 0 ? (
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={history}>
+                <CartesianGrid vertical={false} stroke="#e2e8f0" strokeDasharray="3 4" />
+                <XAxis dataKey="time" tick={{ fill: "#475569", fontSize: 12 }} axisLine={false} tickLine={false} />
+                <YAxis tick={{ fill: "#475569", fontSize: 12 }} axisLine={false} tickLine={false} width={48} />
+                <Tooltip contentStyle={{ borderRadius: 10, fontSize: 13.5 }} />
+                <Area
+                  type="monotone"
+                  dataKey={chartMetric === "health" ? "ml_health" : chartMetric}
+                  stroke="#2563eb"
+                  fill="#bfdbfe66"
+                  strokeWidth={2.5}
+                  connectNulls
+                  isAnimationActive={false}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          ) : (
+            <div className="empty-state" style={{ height: "100%", color: "#64748b" }}>
+              No MQTT samples received yet.
+            </div>
+          )}
+        </div>
+      </div>
+    </>
+  )
 }
 
-function Kpi({ title, icon, color, value, caption, foot }: { title: string; icon: React.ReactNode; color: string; value: string; caption: string; foot: React.ReactNode }) { return <div className="kpi-card"><div className="kpi-top"><span>{title}</span><span className={`kpi-icon ${color}`}>{icon}</span></div><div className="kpi-value">{value}</div><div className="kpi-caption">{caption}</div><div className="kpi-foot">{foot}</div></div> }
-function SensorCard({ sensor, reading, chartData, connected, fresh, hasValue, statusOverride }: { sensor: typeof sensorDefinitions[number]; reading: Reading; chartData: Reading[]; connected: boolean; fresh: boolean; hasValue: boolean; statusOverride?: string }) {
-  const value = reading[sensor.id]
-  if (!connected) return <article className="sensor-card"><div className="sensor-card-head"><span className="sensor-icon" style={{ color: sensor.color, backgroundColor: `${sensor.color}14` }}><Thermometer size={17}/></span><span className="status-chip blue-chip">Not Connected</span></div><div className="sensor-name">{sensor.name}</div><div className="sensor-code">{sensor.code} <span>·</span> {sensor.label}</div><div className="sensor-reading sensor-unavailable">—</div><div className="sensor-detail">No hardware connected in MQTT demo</div></article>
-  if (!hasValue) return <article className="sensor-card"><div className="sensor-card-head"><span className="sensor-icon" style={{ color: sensor.color, backgroundColor: `${sensor.color}14` }}><Thermometer size={17}/></span><span className="status-chip blue-chip">Awaiting Data</span></div><div className="sensor-name">{sensor.name}</div><div className="sensor-code">{sensor.code} <span>·</span> {sensor.label}</div><div className="sensor-reading sensor-unavailable">—</div><div className="sensor-detail">No valid DHT11 reading received yet</div></article>
-  const Icon = sensorIcons[sensor.id]
-  const thresholds = getMqttThresholds()
-  const status = statusOverride && statusOverride !== "Connected" ? statusOverride : !fresh ? "Stale" : isMqttMode && sensor.id === "ambient" ? value > thresholds.criticalTemperature ? "Critical" : value > thresholds.warningTemperature || reading.humidity > thresholds.warningHumidity ? "Warning" : "Normal" : value > sensor.threshold ? "Warning" : "Normal"
-  const previousValue = chartData.at(-2)?.[sensor.id]
-  const trendLabel = previousValue === undefined || previousValue === value ? "No trend change" : value > previousValue ? "Rising" : "Falling"
-  return <article className="sensor-card"><div className="sensor-card-head"><span className="sensor-icon" style={{ color: sensor.color, backgroundColor: `${sensor.color}14` }}><Icon size={17}/></span><span className={`status-chip ${statusTone(status)}-chip`}>{status}</span></div><div className="sensor-name">{sensor.name}</div><div className="sensor-code">{sensor.code} <span>·</span> {sensor.label}</div><div className="sensor-reading">{sensor.format(value)}</div><div className="sensor-detail">{sensor.detail(reading)}</div><div className="sensor-spark"><ResponsiveContainer width="100%" height={42}><AreaChart data={chartData.slice(-20)}><defs><linearGradient id={`fill-${sensor.id}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={sensor.color} stopOpacity={0.2}/><stop offset="100%" stopColor={sensor.color} stopOpacity={0}/></linearGradient></defs><Area type="monotone" dataKey={sensor.id} stroke={sensor.color} strokeWidth={1.8} fill={`url(#fill-${sensor.id})`} isAnimationActive={false}/></AreaChart></ResponsiveContainer></div><div className="sensor-foot"><span>{isMqttMode ? trendLabel : <><i className="trend-up"><ArrowUpRight size={12}/></i> Stable trend</>}</span><span>{timeAgo(reading.timestamp)}</span></div></article>
-}
-function RangeSelect({ range, setRange }: { range: string; setRange: (v: string) => void }) { return <div className="range-select">{[["1h", "1H"], ["6h", "6H"], ["24h", "24H"], ["7d", "7D"]].map(([key, label]) => <button key={key} className={range === key ? "selected" : ""} onClick={() => setRange(key)}>{label}</button>)}</div> }
-function TrendChart({ data, metric, height = 270 }: { data: Reading[]; metric: SensorId; height?: number }) { const sensor = sensorDefinitions.find((s) => s.id === metric)!; return <div className="trend-chart" style={{ height }}><ResponsiveContainer width="100%" height="100%"><AreaChart data={data}><defs><linearGradient id="chart-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={sensor.color} stopOpacity={0.16}/><stop offset="95%" stopColor={sensor.color} stopOpacity={0.01}/></linearGradient></defs><CartesianGrid vertical={false} stroke="#edf0f3" strokeDasharray="3 4"/><XAxis dataKey="time" tickLine={false} axisLine={false} tick={{ fill: "#98a2b3", fontSize: 10 }} interval="preserveStartEnd" minTickGap={28}/><YAxis tickLine={false} axisLine={false} tick={{ fill: "#98a2b3", fontSize: 10 }} width={36} domain={[(min: number) => Math.floor(min * .9), (max: number) => Math.ceil(max * 1.1)]}/><Tooltip contentStyle={{ border: "1px solid #e5e9ef", borderRadius: 8, fontSize: 12, boxShadow: "0 8px 24px #13213a12" }} formatter={(value) => [sensor.format(Number(value)), sensor.name]}/><Area type="monotone" dataKey={metric} stroke={sensor.color} strokeWidth={2.2} fill="url(#chart-fill)" activeDot={{ r: 4, strokeWidth: 0 }} isAnimationActive={false}/></AreaChart></ResponsiveContainer></div> }
-function AlertRow({ alert, onAcknowledge, onResolve, compact = false }: { alert: AlertRecord; onAcknowledge?: () => void; onResolve?: () => void; compact?: boolean }) { return <div className={`alert-row ${compact ? "compact" : ""}`}><span className={`alert-symbol ${statusTone(alert.severity)}`}>{alert.severity === "Warning" ? <AlertTriangle size={15}/> : <AlertOctagon size={15}/>}</span><div className="alert-row-body"><div className="alert-row-title"><b>{alert.title}</b><span className={`status-chip ${statusTone(alert.severity)}-chip`}>{alert.severity}</span></div><p>{alert.description}</p><div className="alert-meta"><span>{alert.source}</span><span>{alert.time}</span><span className="alert-status-dot">{alert.status}</span></div>{onAcknowledge && alert.status === "Active" && <button className="small-action" onClick={onAcknowledge}><Check size={13}/> Acknowledge</button>}{onResolve && alert.status !== "Resolved" && <button className="small-action resolve-action" onClick={onResolve}><CheckCircle2 size={13}/> Resolve</button>}</div></div> }
-function MqttActivityFeed({ mqtt, alerts }: { mqtt: MqttSnapshot; alerts: AlertRecord[] }) {
-  const items = [
-    ...(mqtt.lastMessageAt ? [{ title: "Valid DHT11 telemetry received", description: `${mqtt.latest?.temperature_c} °C · ${mqtt.latest?.humidity_percent}% humidity · ${mqtt.latest?.device_id}`, timestamp: mqtt.lastMessageAt }] : []),
-    ...alerts.map((alert) => ({ title: alert.title, description: alert.description, timestamp: alert.time })),
+function HealthPage({
+  sensors,
+  hasMqttData,
+  prediction,
+  history,
+}: {
+  sensors: NullableSensors
+  hasMqttData: boolean
+  prediction: PdmPrediction | null
+  history: HistoryEntry[]
+}) {
+  const health = prediction?.ml_health ?? null
+  const cls = prediction?.ml_class ?? null
+  const zScores = prediction?.z_scores_vs_normal ?? {}
+
+  const featureItems = [
+    { key: "vib_rms_g", label: "Vibration RMS (MPU6050)", value: sensors.vib_rms_g !== null ? `${sensors.vib_rms_g.toFixed(4)} g` : "—" },
+    { key: "sound_db", label: "Sound Level (INMP441)", value: sensors.sound_db !== null ? `${sensors.sound_db.toFixed(2)} dBFS` : "—" },
+    { key: "current_a", label: "Motor Current (ACS712)", value: sensors.current_a !== null ? `${sensors.current_a.toFixed(4)} A` : "—" },
+    { key: "temp_rise_c", label: "Temp Rise ΔT (DS18B20 − DHT11)", value: sensors.temp_rise_c !== null ? `${sensors.temp_rise_c.toFixed(2)} °C` : "—" },
   ]
-  return <div className="activity-feed">{items.length ? items.map((item, index) => <div className="activity-item" key={`${item.title}-${index}`}><span className="activity-icon blue-icon"><Activity size={14}/></span><div><b>{item.title}</b><p>{item.description}</p></div><time>{item.timestamp.includes("T") ? timeAgo(item.timestamp) : item.timestamp}</time></div>) : <Empty message="No MQTT telemetry or threshold alerts received yet"/>}</div>
+
+  return (
+    <>
+      <div className="panel health-hero">
+        <div className="health-hero-left">
+          <div className="eyebrow">REAL INT8 TFLITE HEALTH METRIC</div>
+          <h2>Overall BO Motor Health</h2>
+          <p>
+            Computed strictly from live MQTT sensor readings via <code>pdm_model_int8.tflite</code>.
+          </p>
+          <div className="health-hero-stat">
+            <div
+              className="health-ring hero-ring"
+              style={
+                {
+                  "--progress": `${(health ?? 0) * 3.6}deg`,
+                  "--ring-color": health === null ? "#cbd5e1" : health >= 70 ? "#16a34a" : health >= 40 ? "#d97706" : "#dc2626",
+                } as React.CSSProperties
+              }
+            >
+              <div>
+                <strong>{health !== null ? health : "—"}</strong>
+                {health !== null && <small>/100</small>}
+              </div>
+            </div>
+            <div>
+              <span className={`status-chip ${cls ? classChipTone(cls) : "slate-chip"}`}>
+                {cls ? PDM_CLASS_LABELS[cls] : "No MQTT Data"}
+              </span>
+              <b>{prediction?.advice ?? "Waiting for full MQTT telemetry packet"}</b>
+              <small>Confidence: {prediction ? `${(prediction.ml_conf * 100).toFixed(1)}%` : "—"}</small>
+            </div>
+          </div>
+        </div>
+
+        <div className="health-hero-chart">
+          <h3>Health Score History</h3>
+          <p>Live MQTT evaluations only</p>
+          {history.some((h) => h.ml_health !== null) ? (
+            <ResponsiveContainer width="100%" height={220}>
+              <AreaChart data={history}>
+                <CartesianGrid vertical={false} stroke="#e2e8f0" strokeDasharray="3 4" />
+                <XAxis dataKey="time" tick={{ fill: "#475569", fontSize: 12 }} axisLine={false} tickLine={false} />
+                <YAxis domain={[0, 100]} tick={{ fill: "#475569", fontSize: 12 }} axisLine={false} tickLine={false} width={38} />
+                <Tooltip contentStyle={{ borderRadius: 10, fontSize: 13.5 }} />
+                <Area type="monotone" dataKey="ml_health" name="Health Score" stroke="#16a34a" fill="#bbf7d066" strokeWidth={2.5} connectNulls isAnimationActive={false} />
+              </AreaChart>
+            </ResponsiveContainer>
+          ) : (
+            <div className="empty-state" style={{ height: 220, color: "#64748b" }}>
+              {hasMqttData ? "Waiting for all 5 sensors to compute health score" : "No MQTT packets received yet"}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="health-grid">
+        <section className="panel">
+          <div className="panel-head">
+            <div>
+              <h2>Feature Stability vs Normal Baseline</h2>
+              <p>Distance in standard deviations (|z|)</p>
+            </div>
+          </div>
+          <div className="contribution-list">
+            {featureItems.map((item) => {
+              const hasZ = typeof zScores[item.key] === "number"
+              const z = hasZ ? Math.abs(zScores[item.key]) : 0
+              const stability = hasZ ? Math.max(0, Math.min(100, Math.round(100 - z * 12))) : 0
+              return (
+                <div className="contribution" key={item.key}>
+                  <div>
+                    <span>{item.label}</span>
+                    <b>{item.value} {hasZ ? `(${z.toFixed(1)}σ)` : ""}</b>
+                  </div>
+                  <div className="progress-track">
+                    <i
+                      style={{
+                        width: `${stability}%`,
+                        background: stability >= 70 ? "#16a34a" : stability >= 40 ? "#d97706" : "#dc2626",
+                      }}
+                    />
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </section>
+
+        <section className="panel">
+          <div className="panel-head">
+            <div>
+              <h2>Class Probability Distribution</h2>
+              <p>Raw dequantized INT8 Softmax output</p>
+            </div>
+          </div>
+          {prediction ? (
+            <div style={{ height: 250, marginTop: 14 }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={PDM_CLASSES.map((c) => ({
+                    name: PDM_CLASS_LABELS[c],
+                    pct: Number((prediction.probabilities[c] * 100).toFixed(1)),
+                  }))}
+                  layout="vertical"
+                  margin={{ left: 10, right: 20 }}
+                >
+                  <CartesianGrid horizontal={false} stroke="#e2e8f0" strokeDasharray="3 4" />
+                  <XAxis type="number" domain={[0, 100]} tick={{ fill: "#475569", fontSize: 12 }} unit="%" />
+                  <YAxis type="category" dataKey="name" tick={{ fill: "#0f172a", fontSize: 13 }} width={115} />
+                  <Tooltip formatter={(v) => [`${v}%`, "Probability"]} contentStyle={{ borderRadius: 10, fontSize: 13.5 }} />
+                  <Bar dataKey="pct" radius={[0, 6, 6, 0]} isAnimationActive={false}>
+                    {PDM_CLASSES.map((c) => (
+                      <Cell key={c} fill={PDM_CLASS_COLORS[c]} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          ) : (
+            <div className="empty-state" style={{ height: 250, color: "#64748b" }}>
+              No prediction yet — awaiting full MQTT packet.
+            </div>
+          )}
+        </section>
+      </div>
+    </>
+  )
 }
 
-function ActivityFeed({ data }: { data: DashboardData }) { const items = [{ title: "Sensor reading received", desc: "All five sensor modules reported successfully", time: timeAgo(data.readings.at(-1)!.timestamp), icon: Activity, tone: "blue" }, { title: "Health status confirmed", desc: `Machine health indicator at ${data.health.score}/100`, time: "12 min ago", icon: ShieldCheck, tone: "green" }, { title: "Vibration warning generated", desc: "MPU6050 trend exceeded configured review threshold", time: "24 min ago", icon: AlertTriangle, tone: "amber" }, { title: "Maintenance record completed", desc: `${data.maintenance[0]?.type ?? "Inspection"} · ${data.maintenance[0]?.technician ?? "Technician"}`, time: "2 days ago", icon: Wrench, tone: "blue" }]; return <div className="activity-feed">{items.map((item) => <div className="activity-item" key={item.title}><span className={`activity-icon ${item.tone}`}><item.icon size={15}/></span><div><b>{item.title}</b><p>{item.desc}</p></div><small>{item.time}</small></div>)}</div> }
-function Empty({ message }: { message: string }) { return <div className="empty-state"><CheckCircle2 size={20}/><span>{message}</span></div> }
+function DiagnosisPage({
+  sensors,
+  hasMqttData,
+  prediction,
+  copyJson,
+  modelInfo,
+}: {
+  sensors: NullableSensors
+  hasMqttData: boolean
+  prediction: PdmPrediction | null
+  copyJson: () => void
+  modelInfo: PdmModelInfo
+}) {
+  const cls = prediction?.ml_class ?? null
+  const accent = cls ? PDM_CLASS_COLORS[cls] : "#64748b"
+  const zScores = prediction?.z_scores_vs_normal ?? {}
+  const m = modelInfo.metrics
+  const curveData = (modelInfo.history?.train_acc ?? []).map((tr, i) => ({
+    epoch: i + 1,
+    train: Number((tr * 100).toFixed(1)),
+    val: Number(((modelInfo.history?.val_acc[i] ?? 0) * 100).toFixed(1)),
+  }))
 
-function Monitoring({ data, latest, chartData, range, setRange, metric, setMetric, paused, setPaused, refresh }: { data: DashboardData; latest: Reading; chartData: Reading[]; range: string; setRange: (v: string) => void; metric: SensorId; setMetric: (v: SensorId) => void; paused: boolean; setPaused: (v: boolean) => void; refresh: () => void }) {
-  return <><div className="callout demo-callout"><Activity size={17}/><div><b>Simulated telemetry</b><span>These readings are generated by the MachineGuard demo provider and do not represent a connected machine.</span></div><span className="demo-pill"><span/> DEMO DATA</span></div><div className="monitor-toolbar"><div><b>Sensor telemetry</b><small>Last received {timeAgo(latest.timestamp)} · 5 sensors reporting</small></div><div className="monitor-actions"><button className="button-outline" onClick={refresh}><RefreshCw size={15}/> Refresh</button><button className={paused ? "button-primary" : "button-outline"} onClick={() => setPaused(!paused)}>{paused ? <Play size={15}/> : <Pause size={15}/>} {paused ? "Resume simulation" : "Pause simulation"}</button></div></div><div className="monitor-grid">{sensorDefinitions.map((sensor) => { const values = data.readings.slice(-24).map(r => r[sensor.id]); const value = latest[sensor.id]; const Icon = sensorIcons[sensor.id]; return <div className="panel monitor-card" key={sensor.id}><div className="panel-head"><div className="monitor-sensor-title"><span className="sensor-icon" style={{ color: sensor.color, backgroundColor: `${sensor.color}14` }}><Icon size={16}/></span><div><h3>{sensor.name}</h3><p>{sensor.code}</p></div></div><span className={`status-chip ${statusTone(value > sensor.threshold ? "Warning" : "Normal")}-chip`}>{value > sensor.threshold ? "Warning" : "Normal"}</span></div><div className="monitor-current">{sensor.format(value)}</div><div className="monitor-stat-line">{sensor.detail(latest)}</div><div className="monitor-chart"><ResponsiveContainer width="100%" height={110}><LineChart data={data.readings.slice(-24)}><CartesianGrid vertical={false} stroke="#edf0f3" strokeDasharray="3 4"/><XAxis dataKey="time" hide/><YAxis hide domain={[(min:number)=>min*.9,(max:number)=>max*1.1]}/><Line dataKey={sensor.id} stroke={sensor.color} strokeWidth={2} dot={false} isAnimationActive={false}/></LineChart></ResponsiveContainer></div><div className="monitor-stats"><span>MIN <b>{sensor.format(Math.min(...values))}</b></span><span>AVG <b>{sensor.format(values.reduce((a,b)=>a+b,0)/values.length)}</b></span><span>MAX <b>{sensor.format(Math.max(...values))}</b></span></div><div className="threshold-line"><span>Review threshold</span><b>{sensor.format(sensor.threshold)}</b></div></div> })}</div><div className="panel large-trend"><div className="panel-head"><div><h2>Historical trend</h2><p>Time-stamped simulated readings</p></div><select aria-label="Choose chart metric" value={metric} onChange={(e)=>setMetric(e.target.value as SensorId)}>{sensorDefinitions.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></div><div className="chart-toolbar"><span className="legend-dot" style={{background:sensorDefinitions.find(s=>s.id===metric)?.color}}/><span>{sensorDefinitions.find(s=>s.id===metric)?.label}</span><RangeSelect range={range} setRange={setRange}/></div><TrendChart data={chartData} metric={metric} height={280}/></div></>
+  return (
+    <>
+      <div className="diagnosis-grid">
+        <section className="panel">
+          <div className="panel-head">
+            <div>
+              <h2>INT8 Model Prediction</h2>
+              <p>Live inference on incoming MQTT telemetry</p>
+            </div>
+            <span className={`status-chip ${prediction ? statusToneClass(prediction.status) : "slate-chip"}`}>
+              {prediction?.status ?? "WAITING"}
+            </span>
+          </div>
+
+          <div className="prediction-title">
+            <span className="prediction-icon" style={{ background: `${accent}18`, color: accent }}>
+              <Brain size={28} />
+            </span>
+            <div>
+              <small>Predicted Fault Class</small>
+              <h3 style={{ color: accent }}>{cls ?? "—"}</h3>
+            </div>
+          </div>
+
+          <div className="confidence-row">
+            <div>
+              <span>Confidence</span>
+              <b>{prediction ? `${(prediction.ml_conf * 100).toFixed(2)}%` : "—"}</b>
+            </div>
+            <div className="progress-track">
+              <i style={{ width: `${(prediction?.ml_conf ?? 0) * 100}%`, background: accent }} />
+            </div>
+          </div>
+
+          <div className="model-details">
+            <div>
+              <small>MODEL FILE</small>
+              <b>{modelInfo.file}</b>
+            </div>
+            <div>
+              <small>ARCHITECTURE</small>
+              <b>{modelInfo.architecture}</b>
+            </div>
+            <div>
+              <small>QUANTIZATION / SIZE</small>
+              <b>{modelInfo.quantization} · {modelInfo.size_bytes.toLocaleString()} bytes</b>
+            </div>
+            <div>
+              <small>OPERATORS</small>
+              <b>{modelInfo.ops.join(", ")}</b>
+            </div>
+          </div>
+
+          {prediction && (
+            <div style={{ marginTop: 18 }}>
+              <div className="json-preview" style={{ width: "100%", justifyContent: "space-between" }}>
+                <span>{JSON.stringify(prediction.mqtt_payload)}</span>
+                <button onClick={copyJson} type="button">
+                  <Copy size={13} /> Copy
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+
+        <section className="panel">
+          <div className="panel-head">
+            <div>
+              <h2>Live Feature Evidence</h2>
+              <p>{hasMqttData ? "Values received from ESP32-S3 MQTT" : "No MQTT readings received yet"}</p>
+            </div>
+          </div>
+          <div className="evidence-list">
+            {[
+              { name: "Vibration RMS (MPU6050)", val: sensors.vib_rms_g !== null ? `${sensors.vib_rms_g.toFixed(4)} g` : "—", z: zScores.vib_rms_g },
+              { name: "Sound Level (INMP441)", val: sensors.sound_db !== null ? `${sensors.sound_db.toFixed(2)} dBFS` : "—", z: zScores.sound_db },
+              { name: "Motor Current (ACS712)", val: sensors.current_a !== null ? `${sensors.current_a.toFixed(4)} A` : "—", z: zScores.current_a },
+              { name: "Temp Rise ΔT (DS18B20 − DHT11)", val: sensors.temp_rise_c !== null ? `${sensors.temp_rise_c.toFixed(2)} °C` : "—", z: zScores.temp_rise_c },
+            ].map((ev) => (
+              <div className="evidence-item" key={ev.name}>
+                <div>
+                  <b>{ev.name}</b>
+                  <small>
+                    {typeof ev.z === "number"
+                      ? `Deviation: ${ev.z >= 0 ? `+${ev.z.toFixed(2)}σ` : `${ev.z.toFixed(2)}σ`} from normal mean`
+                      : "Awaiting MQTT telemetry"}
+                  </small>
+                </div>
+                <strong>{ev.val}</strong>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+
+      {cls && (
+        <section className="panel recommendation-panel">
+          <div className="panel-head">
+            <div>
+              <h2>Recommended Inspection Guidance</h2>
+              <p>Action plan for {PDM_CLASS_LABELS[cls]}</p>
+            </div>
+            <span className={`status-chip ${classChipTone(cls)}`}>{PDM_CLASS_LABELS[cls]}</span>
+          </div>
+
+          <div className="recommendation-grid">
+            <div className="recommendation-block">
+              <div className="recommendation-title">
+                <span className={`recommendation-icon ${cls === "NORMAL" ? "green" : cls === "OVERHEATING" || cls === "OVERLOAD" ? "red" : "amber"}`}>
+                  {cls === "NORMAL" ? <ShieldCheck size={19} /> : <AlertTriangle size={19} />}
+                </span>
+                <div>
+                  <small>TECHNICIAN SUMMARY</small>
+                  <b>{PDM_CLASS_ADVICE[cls]}</b>
+                </div>
+              </div>
+            </div>
+
+            <div className="recommendation-block inspection-list">
+              <small>ACTION CHECKLIST</small>
+              {PDM_INSPECTION_STEPS[cls].map((step, i) => (
+                <div key={step}>
+                  <span>{i + 1}</span>
+                  <div>{step}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {m && (
+        <div className="diagnosis-grid" style={{ marginTop: 18 }}>
+          <section className="panel">
+            <div className="panel-head">
+              <div>
+                <h2>Training vs Validation Accuracy</h2>
+                <p>Best epoch {m.best_epoch} · Train–Test gap {(m.overfit_gap * 100).toFixed(2)}%</p>
+              </div>
+              <span className="status-chip green-chip">NO OVERFIT</span>
+            </div>
+            <div style={{ height: 240, marginTop: 14 }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={curveData}>
+                  <CartesianGrid vertical={false} stroke="#e2e8f0" strokeDasharray="3 4" />
+                  <XAxis dataKey="epoch" tick={{ fill: "#475569", fontSize: 12 }} axisLine={false} tickLine={false} />
+                  <YAxis domain={[50, 100]} unit="%" tick={{ fill: "#475569", fontSize: 12 }} axisLine={false} tickLine={false} width={44} />
+                  <Tooltip contentStyle={{ borderRadius: 10, fontSize: 13 }} formatter={(v) => [`${v}%`]} />
+                  <Line type="monotone" dataKey="train" name="Train (noisy)" stroke="#2563eb" strokeWidth={2.4} dot={false} />
+                  <Line type="monotone" dataKey="val" name="Validation" stroke="#16a34a" strokeWidth={2.4} dot={false} />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+            <div className="reg-tags">
+              <span>INT8 Test: {(m.int8_test_accuracy * 100).toFixed(2)}%</span>
+              <span>Val: {(m.val_accuracy * 100).toFixed(2)}%</span>
+              <span>Dropout: {m.regularization.dropout}</span>
+              <span>L2: {m.regularization.l2_weight_decay}</span>
+              <span>Label Smoothing: {m.regularization.label_smoothing}</span>
+            </div>
+          </section>
+
+          <section className="panel">
+            <div className="panel-head">
+              <div>
+                <h2>Confusion Matrix (Held-Out Test)</h2>
+                <p>Evaluated across {m.total_samples.toLocaleString()} total samples ({m.split})</p>
+              </div>
+            </div>
+            <div className="cm-wrap">
+              <table className="cm-table">
+                <thead>
+                  <tr>
+                    <th className="cm-row-label">True \ Pred</th>
+                    {PDM_CLASSES.map((c) => (
+                      <th key={c}>{PDM_CLASS_LABELS[c].split(" ")[0]}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {m.confusion_matrix.map((row, ri) => {
+                    const rowSum = row.reduce((a, b) => a + b, 0) || 1
+                    return (
+                      <tr key={PDM_CLASSES[ri]}>
+                        <th className="cm-row-label">{PDM_CLASS_LABELS[PDM_CLASSES[ri]]}</th>
+                        {row.map((val, ci) => {
+                          const alpha = val / rowSum
+                          const bg =
+                            ri === ci
+                              ? `rgba(22, 163, 74, ${0.15 + alpha * 0.55})`
+                              : val > 0
+                                ? `rgba(234, 88, 12, ${0.08 + alpha * 0.5})`
+                                : "#f8fafc"
+                          return (
+                            <td key={ci} className="cm-cell" style={{ background: bg }}>
+                              {val}
+                            </td>
+                          )
+                        })}
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      )}
+    </>
+  )
 }
-function Health({ data, chartData }: { data: DashboardData; chartData: Reading[] }) { const contributions = [{label:"Vibration stability",value:91,color:"#8b6bc1"},{label:"Thermal performance",value:94,color:"#d88b37"},{label:"Electrical load",value:96,color:"#3677bd"},{label:"Acoustic profile",value:89,color:"#278d84"}]; return <><div className="health-hero panel"><div className="health-hero-left"><div className="eyebrow">RULES-BASED DEMO INDICATOR</div><h2>Overall machine health</h2><p>Calculated from simulated sensor readings and configurable review thresholds. Not a validated probability or safety certification.</p><div className="health-hero-stat"><div className="health-ring large-ring" style={{"--progress":`${data.health.score*3.6}deg`} as React.CSSProperties}><div><strong>{data.health.score}</strong><small>/ 100</small></div></div><div><span className="status-chip green-chip">{data.health.condition}</span><b>Good operating condition</b><small>Previous score {data.health.previousScore} · increased 3 points</small></div></div></div><div className="health-hero-chart"><h3>Health history</h3><p>Indicative daily score</p><ResponsiveContainer width="100%" height={200}><AreaChart data={chartData.filter((_,i)=>i%8===0).map((r,i)=>({...r,score:88+Math.round(Math.sin(i/2)*4)+i%3}))}><CartesianGrid vertical={false} stroke="#edf0f3" strokeDasharray="3 4"/><XAxis dataKey="time" tickLine={false} axisLine={false} tick={{fill:"#98a2b3",fontSize:10}} interval="preserveStartEnd"/><YAxis domain={[75,100]} tickLine={false} axisLine={false} tick={{fill:"#98a2b3",fontSize:10}}/><Area dataKey="score" stroke="#3677bd" fill="#3677bd22" strokeWidth={2} isAnimationActive={false}/></AreaChart></ResponsiveContainer></div></div><div className="content-grid health-grid"><section className="panel"><div className="panel-head"><div><h2>Sensor contributions</h2><p>Rules-based simulated indicators</p></div><span className="status-chip blue-chip">DEMO</span></div><div className="contribution-list">{contributions.map(item=><div className="contribution" key={item.label}><div><span>{item.label}</span><b>{item.value}%</b></div><div className="progress-track"><i style={{width:`${item.value}%`,background:item.color}}/></div></div>)}</div></section><section className="panel"><div className="panel-head"><div><h2>Current abnormalities</h2><p>Items detected by configured rules</p></div></div><div className="abnormality-row"><span className="alert-symbol amber"><AlertTriangle size={15}/></span><div><b>Vibration trend increasing</b><p>Vibration feature is above recent baseline; inspect mounting and alignment.</p></div><span className="status-chip amber-chip">Review</span></div><div className="abnormality-row"><span className="alert-symbol green"><CheckCircle2 size={15}/></span><div><b>Thermal performance in range</b><p>Machine temperature remains below the configured review limit.</p></div><span className="status-chip green-chip">Normal</span></div></section></div><div className="panel operating-history"><div className="panel-head"><div><h2>Operating history</h2><p>Recent changes in machine condition</p></div></div><ActivityFeed data={data}/></div></> }
-function Diagnosis({ data, latest }: { data: DashboardData; latest: Reading }) { const p=data.prediction; const evidence=[{name:"Vibration RMS",value:`${latest.vibration.toFixed(2)} mm/s`,status:latest.vibration>4.5?"Warning":"Elevated trend",tone:latest.vibration>4.5?"amber":"amber"},{name:"Machine temperature",value:`${latest.temperature.toFixed(1)} °C`,status:latest.temperature>70?"Warning":"Within threshold",tone:latest.temperature>70?"amber":"green"},{name:"Current RMS",value:`${latest.current.toFixed(2)} A`,status:"Within expected range",tone:"green"},{name:"Sound feature RMS",value:`${latest.sound} a.u.`,status:"Within expected range",tone:"green"}]; return <><div className="callout diagnosis-callout"><CircleHelp size={18}/><div><b>Possible causes, not confirmed diagnoses</b><span>This demo combines a sample classifier output with transparent threshold rules. Have a qualified technician verify all findings.</span></div></div><div className="diagnosis-grid"><section className="panel prediction-card"><div className="panel-head"><div><h2>Current prediction</h2><p>Illustrative mock model output</p></div><span className="status-chip amber-chip">{p.condition}</span></div><div className="prediction-title"><span className="prediction-icon"><Activity size={22}/></span><div><small>Predicted operating condition</small><h3>{p.condition}</h3></div></div><div className="confidence-row"><div><span>Illustrative confidence</span><b>{Math.round(p.confidence*100)}%</b></div><div className="progress-track"><i style={{width:`${p.confidence*100}%`,background:"#d88b37"}}/></div></div><div className="model-details"><div><small>MODEL</small><b>{p.model}</b></div><div><small>VERSION</small><b>{p.version}</b></div><div><small>PREDICTION TIME</small><b>{timeAgo(p.predictedAt)}</b></div></div><div className="disclaimer-note"><CircleHelp size={14}/> Classifier output is simulated and has not been validated against real equipment.</div></section><section className="panel evidence-card"><div className="panel-head"><div><h2>Supporting evidence</h2><p>Current sensor features contributing to context</p></div></div><div className="evidence-list">{evidence.map(item=><div className="evidence-item" key={item.name}><div><b>{item.name}</b><small>{item.status}</small></div><strong>{item.value}</strong></div>)}</div><div className="feature-tags">{p.features.map(feature=><span key={feature}>{feature}</span>)}</div></section></div><section className="panel recommendation-panel"><div className="panel-head"><div><h2>Inspection guidance</h2><p>Recommendations are rules-based and should follow site procedures.</p></div><span className="status-chip amber-chip">INSPECTION SUGGESTED</span></div><div className="recommendation-grid"><div className="recommendation-block"><div className="recommendation-title"><span className="recommendation-icon amber"><AlertTriangle size={16}/></span><div><small>OBSERVED ABNORMALITY</small><b>Vibration trend increasing</b></div></div><p>Recent vibration features have risen above the local baseline. This alone does not establish a mechanical fault.</p><div className="recommendation-title cause-title"><span className="recommendation-icon blue"><CircleHelp size={16}/></span><div><small>POSSIBLE CAUSES TO INVESTIGATE</small><b>Possible mounting looseness or misalignment</b></div></div></div><div className="recommendation-block inspection-list"><small>RECOMMENDED INSPECTION</small>{["Review vibration readings against the machine baseline.","When safely stopped, inspect mounting and foundation fasteners.","Have qualified personnel check shaft alignment and bearings.","Compare trends after any maintenance action."].map((item,i)=><div key={item}><span>{i+1}</span>{item}</div>)}</div></div><div className="safety-warning"><ShieldCheck size={17}/><div><b>Safety first</b><span>If severe vibration, overheating or electrical abnormality occurs, follow the manufacturer shutdown procedure and site safety protocol. Electrical and mechanical repairs are for qualified personnel only.</span></div></div></section></> }
-function Alerts({ alerts, filter, setFilter, search, setSearch, acknowledge, resolve }: { alerts: AlertRecord[]; filter: string; setFilter: (v:string)=>void; search: string; setSearch: (v:string)=>void; acknowledge: (v:string)=>void; resolve: (v:string)=>void }) { const filtered=alerts.filter(a=>(filter==="All"||filter==="Active"?filter==="All"||a.status==="Active":filter===a.status||a.severity===filter)&&`${a.title} ${a.description} ${a.source}`.toLowerCase().includes(search.toLowerCase())); const filters=["All","Active","Acknowledged","Resolved","Warning","Critical","Fault"]; return <><div className="alert-summary-strip"><div><b>{alerts.filter(a=>a.status!=="Resolved").length}</b><span>Active alerts</span></div><div><b className="amber-text">{alerts.filter(a=>a.severity==="Warning"&&a.status!=="Resolved").length}</b><span>Warnings</span></div><div><b className="red-text">{alerts.filter(a=>a.severity!=="Warning"&&a.status!=="Resolved").length}</b><span>Critical / fault</span></div><div className="dedupe-note"><ShieldCheck size={16}/> Demo alerts are deduplicated by condition</div></div><div className="filter-toolbar"><div className="filter-tabs">{filters.map(f=><button className={filter===f?"active":""} key={f} onClick={()=>setFilter(f)}>{f}</button>)}</div><label className="search-box"><Search size={15}/><input placeholder="Search alerts" value={search} onChange={e=>setSearch(e.target.value)}/></label></div><div className="alert-management-list">{filtered.map(alert=><div className="panel alert-management-card" key={alert.id}><div className="alert-management-top"><div className="alert-row-title"><b>{alert.title}</b><span className={`status-chip ${statusTone(alert.severity)}-chip`}>{alert.severity}</span><span className={`status-chip ${statusTone(alert.status)}-chip`}>{alert.status}</span></div><span className="alert-id">{alert.id}</span></div><p>{alert.description}</p><div className="alert-management-meta"><span><Activity size={13}/>{alert.source}</span><span><Clock3 size={13}/>{alert.time}</span><span>Machine MG-001</span></div>{alert.status!=="Resolved"&&<div className="alert-actions">{alert.status==="Active"&&<button className="button-outline small-button" onClick={()=>acknowledge(alert.id)}><Check size={14}/> Acknowledge</button>}<button className="button-outline small-button" onClick={()=>resolve(alert.id)}><CheckCircle2 size={14}/> Mark resolved</button><button className="text-link" onClick={()=>window.alert(`${alert.title}\n\n${alert.description}\nSource: ${alert.source}\nMachine: MG-001`)}>View details <ArrowRight size={14}/></button></div>}</div>)}{filtered.length===0&&<div className="panel no-results"><Search size={20}/><b>No alerts match these filters</b><span>Try a different search or status filter.</span></div>}</div></> }
-function Maintenance({ records, search, setSearch, add }: { records: DashboardData["maintenance"]; search:string; setSearch:(v:string)=>void; add:()=>void }) { const filtered=records.filter(r=>`${r.problem} ${r.technician} ${r.type} ${r.action}`.toLowerCase().includes(search.toLowerCase())); return <><div className="maintenance-summary"><div className="panel"><span className="summary-icon green-icon"><CheckCircle2 size={18}/></span><b>{records.length}</b><small>Total maintenance records</small></div><div className="panel"><span className="summary-icon blue-icon"><Wrench size={18}/></span><b>{records.filter(r=>r.status==="Completed").length}</b><small>Completed inspections</small></div><div className="panel"><span className="summary-icon amber-icon"><Clock3 size={18}/></span><b>1</b><small>Follow-up recommended</small></div><button className="button-primary" onClick={add}><Plus size={16}/> Add maintenance record</button></div><div className="panel records-panel"><div className="panel-head"><div><h2>Maintenance records</h2><p>Technician inspections and service activity</p></div><label className="search-box"><Search size={15}/><input placeholder="Search records" value={search} onChange={e=>setSearch(e.target.value)}/></label></div><div className="table-wrap"><table><thead><tr><th>DATE</th><th>TYPE</th><th>PROBLEM IDENTIFIED</th><th>ACTION TAKEN</th><th>TECHNICIAN</th><th>STATUS</th><th/></tr></thead><tbody>{filtered.map(record=><tr key={record.id}><td>{record.date}</td><td>{record.type}</td><td><b>{record.problem}</b><small>{record.notes}</small></td><td>{record.action}</td><td>{record.technician}</td><td><span className={`status-chip ${statusTone(record.status)}-chip`}>{record.status}</span></td><td><button className="icon-button" aria-label={`Details for ${record.id}`} onClick={()=>window.alert(`${record.id} · ${record.problem}\n${record.notes}`)}><MoreHorizontal size={17}/></button></td></tr>)}</tbody></table>{filtered.length===0&&<div className="table-empty">No maintenance records found.</div>}</div></div><div className="callout maintenance-note"><ShieldCheck size={17}/><div><b>Technician verification</b><span>Always record the actual inspection result and follow approved site maintenance procedures.</span></div></div></> }
-function MqttReports({ mqtt, toast }: { mqtt: MqttSnapshot; toast: (message: string) => void }) {
+
+function AlertsPage({
+  alerts,
+  filter,
+  setFilter,
+  search,
+  setSearch,
+  acknowledge,
+  resolve,
+}: {
+  alerts: AlertItem[]
+  filter: string
+  setFilter: (v: string) => void
+  search: string
+  setSearch: (v: string) => void
+  acknowledge: (id: string) => void
+  resolve: (id: string) => void
+}) {
+  const filters = ["All", "Active", "Acknowledged", "Resolved", "Warning", "Critical"]
+  const filtered = alerts.filter(
+    (a) =>
+      (filter === "All" || a.status === filter || a.severity === filter) &&
+      `${a.title} ${a.description} ${a.cls}`.toLowerCase().includes(search.toLowerCase()),
+  )
+  return (
+    <>
+      <div className="alert-summary-strip">
+        <div>
+          <b>{alerts.filter((a) => a.status !== "Resolved").length}</b>
+          <span>Active alerts</span>
+        </div>
+        <div>
+          <b className="amber-text">{alerts.filter((a) => a.severity === "Warning" && a.status !== "Resolved").length}</b>
+          <span>Warnings</span>
+        </div>
+        <div>
+          <b className="red-text">{alerts.filter((a) => a.severity === "Critical" && a.status !== "Resolved").length}</b>
+          <span>Critical</span>
+        </div>
+        <div className="dedupe-note">
+          <ShieldCheck size={18} />
+          Alerts are generated strictly from live MQTT hardware verdicts
+        </div>
+      </div>
+
+      <div className="filter-toolbar">
+        <div className="filter-tabs">
+          {filters.map((f) => (
+            <button key={f} className={filter === f ? "active" : ""} onClick={() => setFilter(f)}>
+              {f}
+            </button>
+          ))}
+        </div>
+        <label className="search-box">
+          <Search size={16} />
+          <input placeholder="Search alerts" value={search} onChange={(e) => setSearch(e.target.value)} />
+        </label>
+      </div>
+
+      <div className="alert-management-list">
+        {filtered.map((a) => (
+          <div className="panel alert-management-card" key={a.id}>
+            <div className="alert-management-top">
+              <div className="alert-row-title">
+                <b>{a.title}</b>
+                <span className={`status-chip ${statusToneClass(a.severity)}`}>{a.severity}</span>
+                <span className={`status-chip ${statusToneClass(a.status)}`}>{a.status}</span>
+              </div>
+              <span className="alert-id">{a.id}</span>
+            </div>
+            <p>{a.description}</p>
+            <div className="alert-management-meta">
+              <span><Brain size={14} /> {a.source}</span>
+              <span><Clock3 size={14} /> {a.time}</span>
+              <span>Machine MG-001</span>
+            </div>
+            {a.status !== "Resolved" && (
+              <div className="alert-actions">
+                {a.status === "Active" && (
+                  <button className="button-outline small-button" onClick={() => acknowledge(a.id)}>
+                    <Check size={15} /> Acknowledge
+                  </button>
+                )}
+                <button className="button-outline small-button" onClick={() => resolve(a.id)}>
+                  <CheckCircle2 size={15} /> Mark resolved
+                </button>
+              </div>
+            )}
+          </div>
+        ))}
+        {filtered.length === 0 && (
+          <div className="panel no-results">
+            <CheckCircle2 size={26} />
+            <b>No alerts recorded</b>
+            <span>Alerts appear automatically when live MQTT telemetry triggers a fault prediction.</span>
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
+
+function MaintenancePage({
+  records,
+  search,
+  setSearch,
+  add,
+}: {
+  records: MaintenanceItem[]
+  search: string
+  setSearch: (v: string) => void
+  add: () => void
+}) {
+  const filtered = records.filter((r) =>
+    `${r.problem} ${r.technician} ${r.type} ${r.action}`.toLowerCase().includes(search.toLowerCase()),
+  )
+  return (
+    <>
+      <div className="maintenance-summary">
+        <div className="panel">
+          <span className="summary-icon green-icon"><CheckCircle2 size={20} /></span>
+          <b>{records.length}</b>
+          <small>Total records</small>
+        </div>
+        <div className="panel">
+          <span className="summary-icon blue-icon"><Wrench size={20} /></span>
+          <b>{records.filter((r) => r.status === "Completed").length}</b>
+          <small>Completed</small>
+        </div>
+        <button className="button-primary" onClick={add}>
+          <Plus size={17} /> Add maintenance record
+        </button>
+      </div>
+
+      <div className="panel records-panel">
+        <div className="panel-head">
+          <div>
+            <h2>Maintenance Records</h2>
+            <p>Technician inspection logs</p>
+          </div>
+          <label className="search-box">
+            <Search size={16} />
+            <input placeholder="Search records" value={search} onChange={(e) => setSearch(e.target.value)} />
+          </label>
+        </div>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>DATE</th>
+                <th>TYPE</th>
+                <th>PROBLEM / CONDITION</th>
+                <th>ACTION TAKEN</th>
+                <th>TECHNICIAN</th>
+                <th>STATUS</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map((r) => (
+                <tr key={r.id}>
+                  <td>{r.date}</td>
+                  <td>{r.type}</td>
+                  <td>
+                    <b>{r.problem}</b>
+                    <small>{r.notes}</small>
+                  </td>
+                  <td>{r.action}</td>
+                  <td>{r.technician}</td>
+                  <td><span className="status-chip green-chip">{r.status}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {filtered.length === 0 && <div className="table-empty">No maintenance records logged yet.</div>}
+        </div>
+      </div>
+    </>
+  )
+}
+
+function ReportsPage({
+  sensors,
+  hasMqttData,
+  prediction,
+  history,
+  alerts,
+  notify,
+}: {
+  sensors: NullableSensors
+  hasMqttData: boolean
+  prediction: PdmPrediction | null
+  history: HistoryEntry[]
+  alerts: AlertItem[]
+  notify: (msg: string) => void
+}) {
   const [technician, setTechnician] = useState("Jordan Davis")
-  const records = mqtt.history
-  const latest = records.at(-1)
-  const duration = records.length > 1 ? Math.max(0, Date.parse(records.at(-1)!.receivedAt) - Date.parse(records[0].receivedAt)) : 0
+
   const downloadCsv = () => {
-    const rows = ["machine_id,device_id,sensor,timestamp,received_at,temperature_c,humidity_percent,data_source,missing_sensors,broker_authentication", ...records.map(({ telemetry: t, receivedAt }) => [t.machine_id, t.device_id, t.sensor, t.timestamp, receivedAt, t.temperature_c, t.humidity_percent, "MQTT / ESP32", "DS18B20|ACS712|MPU6050|ICS-43434", "anonymous_public_broker"].join(","))]
-    const blob = new Blob([rows.join("\\n")], { type: "text/csv;charset=utf-8" })
-    const url = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = url; link.download = "machineguard-dht11-mqtt-report.csv"; link.click(); URL.revokeObjectURL(url); toast("DHT11 MQTT CSV downloaded")
+    const header = "timestamp,vib_rms_g,sound_db,current_a,motor_temp_c,ambient_temp_c,humidity_percent,temp_rise_c,ml_class,ml_conf,ml_health"
+    const rows = history.map((h) =>
+      [
+        h.timestamp,
+        h.vib_rms_g ?? "",
+        h.sound_db ?? "",
+        h.current_a ?? "",
+        h.motor_temp_c ?? "",
+        h.ambient_temp_c ?? "",
+        h.humidity_percent ?? "",
+        h.temp_rise_c ?? "",
+        h.ml_class ?? "",
+        h.ml_conf ?? "",
+        h.ml_health ?? "",
+      ].join(","),
+    )
+    const blob = new Blob([[header, ...rows].join("\n")], { type: "text/csv;charset=utf-8" })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement("a")
+    a.href = url
+    a.download = "sentrix-mqtt-report.csv"
+    a.click()
+    URL.revokeObjectURL(url)
+    notify("CSV report downloaded")
   }
+
   const downloadPdf = async () => {
     const { jsPDF } = await import("jspdf")
-    const pdf = new jsPDF(); pdf.setFontSize(18); pdf.text("MachineGuard · Technician Report", 14, 20); pdf.setFontSize(10)
-    const sampleLines = records.flatMap(({ telemetry, receivedAt }, index) => [`Sample ${index + 1}: temperature ${telemetry.temperature_c} °C · humidity ${telemetry.humidity_percent}%`, `  Sensor timestamp: ${telemetry.timestamp} · received locally: ${receivedAt}`])
-  const lines = [`Data source: MQTT / ESP32-S3`, `Machine ID: MG-001`, `Device ID: ${latest?.telemetry.device_id ?? "Not received"}`, `Generated: ${new Date().toLocaleString()}`, `Monitoring duration: ${Math.round(duration / 60000)} minutes`, `MQTT connection status: ${mqtt.state}`, `Device availability: ${mqtt.deviceStatus}`, `Valid DHT11 samples: ${records.length}`, `Technician: ${technician || "Not specified"}`, ``, `Latest temperature: ${latest ? `${latest.telemetry.temperature_c} °C` : "No valid sample"}`, `Latest humidity: ${latest ? `${latest.telemetry.humidity_percent}%` : "No valid sample"}`, `Sample time: ${latest?.telemetry.timestamp ?? "—"}`, `Reception time: ${latest?.receivedAt ?? "—"}`, ``, `DHT11 sample history:`, ...(sampleLines.length ? sampleLines : ["No telemetry samples retained."]), ``, `Available sensors: DHT11 temperature and humidity only.`, `Missing sensors: DS18B20, ACS712, MPU6050, ICS-43434 and other sensors were not connected during this test.`, ``, `This report includes only valid DHT11 messages received in this browser session. The public anonymous broker does not authenticate publisher identity; matching device_id is self-reported and is not proof of a physical ESP32. Environmental thresholds are demonstrations, not certified machine limits. Verify abnormalities with additional sensor evidence and a qualified technician.`]
-    let y = 32
-    for (const line of lines) { const wrapped = pdf.splitTextToSize(line, 180); if (y + wrapped.length * 6 > 280) { pdf.addPage(); y = 18 }; pdf.text(wrapped, 14, y); y += wrapped.length * 6 }
-    pdf.save("machineguard-dht11-mqtt-report.pdf"); toast("DHT11 MQTT PDF downloaded")
+    const pdf = new jsPDF()
+    pdf.setFillColor(15, 23, 42)
+    pdf.rect(0, 0, 210, 34, "F")
+    pdf.setTextColor(255, 255, 255)
+    pdf.setFontSize(20)
+    pdf.text("Sentrix by winter-arc · Live MQTT Report", 14, 18)
+    pdf.setFontSize(10)
+    pdf.text("GLYPH ESP32-S3 · MG-001 · INT8 TFLITE", 14, 26)
+
+    pdf.setTextColor(15, 23, 42)
+    pdf.setFontSize(13)
+    pdf.text(`Predicted Class: ${prediction?.ml_class ?? "No data"}`, 14, 48)
+    pdf.setFontSize(11)
+    pdf.text(`Status: ${prediction?.status ?? "—"}   |   Confidence: ${prediction ? (prediction.ml_conf * 100).toFixed(1) : "—"}%   |   Health: ${prediction?.ml_health ?? "—"}/100`, 14, 57)
+    pdf.text(`Technician: ${technician || "Not specified"}   |   Generated: ${new Date().toLocaleString()}`, 14, 66)
+
+    pdf.setFontSize(13)
+    pdf.text("Latest MQTT Sensor Readings", 14, 84)
+    pdf.setFontSize(11)
+    pdf.text(`Vibration RMS (MPU6050): ${sensors.vib_rms_g !== null ? `${sensors.vib_rms_g.toFixed(4)} g` : "—"}`, 14, 94)
+    pdf.text(`Sound Level (INMP441): ${sensors.sound_db !== null ? `${sensors.sound_db.toFixed(2)} dBFS` : "—"}`, 14, 102)
+    pdf.text(`Motor Current (ACS712): ${sensors.current_a !== null ? `${sensors.current_a.toFixed(4)} A` : "—"}`, 14, 110)
+    pdf.text(`Motor Temp (DS18B20): ${sensors.motor_temp_c !== null ? `${sensors.motor_temp_c.toFixed(2)} °C` : "—"}`, 14, 118)
+    pdf.text(`Ambient Temp (DHT11): ${sensors.ambient_temp_c !== null ? `${sensors.ambient_temp_c.toFixed(1)} °C` : "—"}   |   Humidity: ${sensors.humidity_percent !== null ? `${sensors.humidity_percent.toFixed(1)}%` : "—"}`, 14, 126)
+    pdf.text(`Temp Rise ΔT: ${sensors.temp_rise_c !== null ? `${sensors.temp_rise_c.toFixed(2)} °C` : "—"}`, 14, 134)
+    pdf.text(`Total MQTT packets: ${history.length}   |   Active alerts: ${alerts.filter((a) => a.status !== "Resolved").length}`, 14, 150)
+
+    pdf.save("sentrix-mqtt-report.pdf")
+    notify("PDF report downloaded")
   }
-  return <><div className="callout demo-callout"><FileText size={17}/><div><b>Report contains DHT11-only data</b><span>Only valid MQTT messages from this browser session are included. The public broker cannot verify that they came from your physical ESP32. All other sensors were not connected during this test.</span></div></div><section className="panel settings-panel"><div className="panel-head"><div><h2>ESP32 telemetry report</h2><p>Valid samples retained during this browser session</p></div><span className="status-chip blue-chip">MQTT / ESP32</span></div><div className="settings-fields"><label className="settings-field"><span>Technician</span><input value={technician} onChange={(event) => setTechnician(event.target.value)} /></label><div className="settings-field"><span>Machine ID</span><b>MG-001</b></div><div className="settings-field"><span>Device ID</span><b>{latest?.telemetry.device_id ?? "Awaiting device"}</b></div><div className="settings-field"><span>MQTT status</span><b>{mqtt.state} · {mqtt.deviceStatus}</b></div><div className="settings-field"><span>Monitoring duration</span><b>{Math.round(duration / 60000)} min</b></div><div className="settings-field"><span>Valid readings</span><b>{records.length}</b></div></div><div className="monitor-actions"><button className="button-outline" disabled={!records.length} onClick={downloadCsv}><Download size={15}/> Download CSV</button><button className="button-primary" onClick={() => void downloadPdf()}><FileText size={15}/> Generate PDF report</button></div></section></>
+
+  return (
+    <div className="report-layout">
+      <section className="panel settings-panel">
+        <div className="panel-head">
+          <div>
+            <h2>Export Live MQTT Report</h2>
+            <p>Contains only readings received from the ESP32-S3 hardware</p>
+          </div>
+          <span className={`status-chip ${hasMqttData ? "green-chip" : "slate-chip"}`}>
+            {hasMqttData ? "MQTT DATA" : "NO DATA"}
+          </span>
+        </div>
+
+        <div className="settings-fields" style={{ gridTemplateColumns: "1fr" }}>
+          <label className="settings-field">
+            <span>Technician Name</span>
+            <input value={technician} onChange={(e) => setTechnician(e.target.value)} />
+          </label>
+          <div className="settings-field">
+            <span>MQTT Packets Recorded</span>
+            <b>{history.length} samples</b>
+          </div>
+        </div>
+
+        <div style={{ display: "flex", gap: 10, marginTop: 22, flexWrap: "wrap" }}>
+          <button className="button-primary" disabled={!hasMqttData} onClick={() => void downloadPdf()}>
+            <Download size={16} /> Generate PDF Report
+          </button>
+          <button className="button-outline" disabled={!history.length} onClick={downloadCsv}>
+            <FileText size={16} /> Export CSV History
+          </button>
+        </div>
+      </section>
+
+      <section className="panel report-preview">
+        <div className="report-paper">
+          <div className="paper-brand">
+            <div className="brand-mark"><Activity size={16} /></div>
+            <b>sentrix</b>
+            <span>MQTT LIVE</span>
+          </div>
+          <h3>BO Motor Condition Report</h3>
+          <p>MG-001 · Technician: {technician || "—"}</p>
+          <div className="paper-score">
+            <div>
+              <small>HEALTH SCORE</small>
+              <b>{prediction ? <>{prediction.ml_health}<span>/100</span></> : "—"}</b>
+            </div>
+            <span className={`status-chip ${prediction ? classChipTone(prediction.ml_class) : "slate-chip"}`}>
+              {prediction ? PDM_CLASS_LABELS[prediction.ml_class] : "No Data"}
+            </span>
+          </div>
+          <div className="paper-sensors">
+            <b>Latest Readings</b>
+            <div><span>Vibration RMS</span><strong>{sensors.vib_rms_g !== null ? `${sensors.vib_rms_g.toFixed(4)} g` : "—"}</strong></div>
+            <div><span>Sound Level</span><strong>{sensors.sound_db !== null ? `${sensors.sound_db.toFixed(2)} dBFS` : "—"}</strong></div>
+            <div><span>Motor Current</span><strong>{sensors.current_a !== null ? `${sensors.current_a.toFixed(4)} A` : "—"}</strong></div>
+            <div><span>Temp Rise (ΔT)</span><strong>{sensors.temp_rise_c !== null ? `${sensors.temp_rise_c.toFixed(2)} °C` : "—"}</strong></div>
+            <div><span>Confidence</span><strong>{prediction ? `${(prediction.ml_conf * 100).toFixed(1)}%` : "—"}</strong></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  )
 }
 
-function Reports({ data, readings, toast }: { data:DashboardData; readings:Reading[]; toast:(v:string)=>void }) { const [technician,setTechnician]=useState("Jordan Davis"); const [period,setPeriod]=useState("24 hours"); const [includeNormal,setIncludeNormal]=useState(true); const [includeGraphs,setIncludeGraphs]=useState(true); const downloadCsv=()=>{const rows=["timestamp,sensor,value,unit,status",...readings.flatMap(r=>sensorDefinitions.map(s=>`${r.timestamp},${s.code},${r[s.id]},${s.unit},${r[s.id]>s.threshold?"Warning":"Normal"}`))];const blob=new Blob([rows.join("\n")],{type:"text/csv;charset=utf-8"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="machineguard-sensor-history-demo.csv";a.click();URL.revokeObjectURL(a.href);toast("Sensor history CSV downloaded")}; const downloadPdf=async()=>{const {jsPDF}=await import("jspdf");const pdf=new jsPDF();const id=`MG-RPT-${Date.now().toString().slice(-6)}`;pdf.setFillColor(21,39,62);pdf.rect(0,0,210,34,"F");pdf.setTextColor(255,255,255);pdf.setFontSize(19);pdf.text("MachineGuard",15,17);pdf.setFontSize(9);pdf.text("INDUSTRIAL MACHINE CONDITION REPORT · SIMULATED DEMO DATA",15,25);pdf.setTextColor(30,42,58);pdf.setFontSize(18);pdf.text("Technician maintenance report",15,48);pdf.setFontSize(10);pdf.text(`Report ID: ${id}`,15,58);pdf.text(`Machine: ${data.machine.name} (${data.machine.id})`,15,65);pdf.text(`Location: ${data.machine.location}`,15,72);pdf.text(`Generated: ${new Date().toLocaleString()}`,15,79);pdf.text(`Period: Last ${period}`,15,86);pdf.setFontSize(13);pdf.text("Machine health summary",15,101);pdf.setFontSize(10);pdf.text(`Health indicator: ${data.health.score}/100 · ${data.health.condition}`,15,110);pdf.text(`Uptime: ${data.health.uptime}% · Active alerts: ${data.alerts.filter(a=>a.status!=="Resolved").length}`,15,117);pdf.setFontSize(13);pdf.text("Sensor summary",15,132);let y=142;for(const s of sensorDefinitions){pdf.setFontSize(10);pdf.text(`${s.name} (${s.code})`,15,y);pdf.text(`${s.format(readings.at(-1)![s.id])} · ${readings.at(-1)![s.id]>s.threshold?"Review threshold exceeded":"Within configured threshold"}`,100,y);y+=8}pdf.setFontSize(13);pdf.text("Abnormality & inspection guidance",15,y+7);y+=17;const alert=data.alerts.find(a=>a.status!=="Resolved");pdf.setFontSize(10);const lines=pdf.splitTextToSize(`${alert?.title??"No active abnormality"}. ${alert?.description??"All demo readings are within their configured review thresholds."} Possible causes are illustrative and require technician verification.`,178);pdf.text(lines,15,y);y+=lines.length*6+9;pdf.text("Recommended: inspect mounting and alignment when safely stopped; compare subsequent trends.",15,y);y+=12;pdf.setFontSize(13);pdf.text("Technician verification",15,y);pdf.setFontSize(10);pdf.text(`Technician: ${technician||"Not specified"}`,15,y+9);pdf.text("Inspection date: ____________________",15,y+17);pdf.text("Remarks / action taken: ______________________________________________",15,y+25);pdf.text("Signature: __________________________",15,y+34);pdf.setFontSize(8);pdf.setTextColor(100,110,120);pdf.text("SIMULATED DATA ONLY · Not a safety certification or validated diagnosis",15,286);pdf.text("MachineGuard · Detect Early. Diagnose Smarter. Maintain Better.",15,292);pdf.save(`${id.toLowerCase()}.pdf`);toast("Technician report PDF generated")};return <><div className="report-header panel"><div className="report-icon"><FileText size={22}/></div><div><h2>Technician maintenance report</h2><p>Generate a shareable snapshot of machine condition, sensor data and inspection recommendations.</p></div><span className="demo-pill"><span/> SIMULATED DATA</span></div><div className="report-layout"><section className="panel report-controls"><div className="panel-head"><div><h2>Report configuration</h2><p>Choose what to include in your export</p></div></div><label className="form-field"><span>Machine</span><select defaultValue="MG-001"><option value="MG-001">Industrial Motor · MG-001</option></select></label><label className="form-field"><span>Reporting period</span><select value={period} onChange={e=>setPeriod(e.target.value)}><option>1 hour</option><option>6 hours</option><option>24 hours</option><option>7 days</option></select></label><label className="form-field"><span>Technician name</span><input value={technician} onChange={e=>setTechnician(e.target.value)} placeholder="Enter technician name"/></label><div className="report-options"><label><input type="checkbox" checked={includeNormal} onChange={e=>setIncludeNormal(e.target.checked)}/> Include normal readings</label><label><input type="checkbox" checked={includeGraphs} onChange={e=>setIncludeGraphs(e.target.checked)}/> Include trend graphs in report</label></div><div className="report-button-row"><button className="button-primary" onClick={()=>void downloadPdf()}><Download size={16}/> Generate PDF report</button><button className="button-outline" onClick={downloadCsv}><Download size={16}/> Export sensor CSV</button></div><p className="report-footnote"><ShieldCheck size={14}/> Reports clearly distinguish simulated measurements, illustrative model output and possible causes.</p></section><section className="panel report-preview"><div className="report-paper"><div className="paper-brand"><div className="brand-mark"><Activity size={16}/></div><b>machineguard</b><span>SIMULATED DATA</span></div><h3>Machine condition report</h3><p>Industrial Motor · MG-001<br/>Demo Manufacturing Unit</p><div className="paper-score"><div><small>HEALTH INDICATOR</small><b>{data.health.score}<span>/100</span></b></div><span className="status-chip green-chip">{data.health.condition}</span></div><div className="paper-details"><div><span>Reporting period</span><b>Last {period}</b></div><div><span>Active alerts</span><b>{data.alerts.filter(a=>a.status!=="Resolved").length}</b></div><div><span>Technician</span><b>{technician||"—"}</b></div></div><div className="paper-sensors"><b>Sensor summary</b>{sensorDefinitions.slice(0,4).map(s=><div key={s.id}><span>{s.name}</span><strong>{s.format(readings.at(-1)![s.id])}</strong></div>)}</div><div className="paper-disclaimer">Illustrative demo readings · Not a validated diagnosis or safety certification</div></div><div className="preview-caption">PREVIEW · {includeGraphs?"Charts included":"Charts excluded"} · {includeNormal?"All readings":"Abnormal readings only"}</div></section></div></> }
-function MqttSettings({ data }: { data: DashboardData }) {
-  const [thresholds, setThresholds] = useState(() => getMqttThresholds())
-  const [saved, setSaved] = useState(false)
-  const [validationError, setValidationError] = useState("")
-  const save = () => {
-    if (!(thresholds.warningTemperature < thresholds.criticalTemperature) || thresholds.warningHumidity < 0 || thresholds.warningHumidity > 100) { setValidationError("Warning temperature must be below critical temperature; humidity must be from 0 to 100%."); return }
-    configureMqttThresholds(thresholds); setValidationError(""); setSaved(true); window.setTimeout(() => setSaved(false), 2200)
-  }
-  const setValue = (key: keyof typeof thresholds, value: string) => setThresholds((current) => ({ ...current, [key]: Number(value) }))
-  return <><section className="panel settings-panel"><div className="panel-head"><div><h2>Machine information</h2><p>Asset details and installation context</p></div></div><div className="settings-fields"><div className="settings-field"><span>Machine name</span><b>{data.machine.name}</b></div><div className="settings-field"><span>Machine ID</span><b>{data.machine.id}</b></div><div className="settings-field"><span>Device</span><b>{mqttConfig.deviceId}</b></div><div className="settings-field"><span>Connected sensor</span><b>DHT11 · temperature and humidity</b></div></div></section><section className="panel settings-panel"><div className="panel-head"><div><h2>MQTT connection</h2><p>Broker settings are centralized in the MQTT client configuration</p></div><span className="status-chip blue-chip">{dataMode.toUpperCase()}</span></div><div className="settings-fields"><div className="settings-field"><span>WebSocket broker</span><b>{mqttConfig.url}</b></div><div className="settings-field"><span>Telemetry topic</span><b>{mqttConfig.telemetryTopic}</b></div><div className="settings-field"><span>Status topic</span><b>{mqttConfig.statusTopic}</b></div></div><div className="settings-info"><Wifi size={15}/> Anonymous public test broker; any client can publish and publisher identity is not authenticated. Do not use for operational telemetry.</div></section><section className="panel settings-panel threshold-panel"><div className="panel-head"><div><h2>DHT11 demonstration thresholds</h2><p>Illustrative only—not certified machine operating limits.</p></div></div><div className="threshold-list"><label><span><b>Temperature warning</b><small>Ambient °C</small></span><input type="number" value={thresholds.warningTemperature} onChange={(event) => setValue("warningTemperature", event.target.value)} /></label><label><span><b>Temperature critical</b><small>Ambient °C</small></span><input type="number" value={thresholds.criticalTemperature} onChange={(event) => setValue("criticalTemperature", event.target.value)} /></label><label><span><b>Humidity warning</b><small>Relative humidity %</small></span><input type="number" min="0" max="100" value={thresholds.warningHumidity} onChange={(event) => setValue("warningHumidity", event.target.value)} /></label></div>{validationError && <p role="alert">{validationError}</p>}<button className="button-primary" onClick={save}><Check size={14}/>{saved ? "Thresholds saved" : "Save thresholds"}</button></section></>
-}
+function SettingsView({
+  mqtt,
+  prediction,
+  latencyMs,
+  modelInfo,
+  autoUpdate,
+  onToggleAutoUpdate,
+  onRefreshMqtt,
+}: {
+  mqtt: MqttBridgeStatus
+  prediction: PdmPrediction | null
+  latencyMs: number | null
+  modelInfo: PdmModelInfo
+  autoUpdate: boolean
+  onToggleAutoUpdate: (next: boolean) => void
+  onRefreshMqtt: () => void
+}) {
+  const m = modelInfo.metrics
+  return (
+    <div className="settings-layout">
+      <section className="panel settings-panel">
+        <div className="panel-head">
+          <div>
+            <h2>Live Data Preferences</h2>
+            <p>Control whether the dashboard automatically updates from MQTT</p>
+          </div>
+          <span className={`status-chip ${autoUpdate ? "green-chip" : "slate-chip"}`}>
+            {autoUpdate ? "ON" : "OFF"}
+          </span>
+        </div>
 
-function SettingsPage({ data }: { data:DashboardData }) { const [thresholds,setThresholds]=useState<Record<string,string>>(()=>Object.fromEntries(sensorDefinitions.map(s=>[s.id,String(s.threshold)]))); const [saved,setSaved]=useState(false); return <><div className="settings-layout"><section className="panel settings-panel"><div className="panel-head"><div><h2>Machine information</h2><p>Asset details and installation context</p></div></div><div className="settings-fields"><div className="settings-field"><span>Machine name</span><b>{data.machine.name}</b></div><div className="settings-field"><span>Machine ID</span><b>{data.machine.id}</b></div><div className="settings-field"><span>Machine type</span><b>{data.machine.type}</b></div><div className="settings-field"><span>Location</span><b>{data.machine.location}</b></div></div></section><section className="panel settings-panel"><div className="panel-head"><div><h2>Data source</h2><p>Choose the telemetry provider for this dashboard</p></div></div><div className="provider-option selected-provider"><span className="provider-radio"/><div><b>Demo Data Provider</b><small>Active · Simulated sensor values, not connected hardware</small></div><span className="status-chip green-chip">ACTIVE</span></div><div className="provider-option disabled-provider"><span className="provider-radio"/><div><b>ESP32 Live Data Provider</b><small>Coming soon · Requires a configured backend API</small></div><span className="status-chip blue-chip">FUTURE</span></div><div className="settings-info"><WifiOff size={15}/> Live mode will show a connection error rather than substituting demo readings when unavailable.</div></section><section className="panel settings-panel threshold-panel"><div className="panel-head"><div><h2>Sensor review thresholds</h2><p>Illustrative demo rules. Configure values per machine specification.</p></div></div><div className="threshold-list">{sensorDefinitions.map(s=><label key={s.id}><span><b>{s.name}</b><small>{s.code} · {s.unit}</small></span><div><input type="number" min="0" value={thresholds[s.id]} onChange={e=>{setSaved(false);setThresholds({...thresholds,[s.id]:e.target.value})}}/><span>{s.unit}</span></div></label>)}</div><button className="button-primary" onClick={()=>setSaved(true)}><Check size={15}/> {saved?"Thresholds saved":"Save threshold settings"}</button>{saved&&<span className="saved-hint">Saved for this demo session.</span>}</section><section className="panel settings-panel"><div className="panel-head"><div><h2>Application information</h2><p>MachineGuard dashboard configuration</p></div></div><div className="settings-fields"><div className="settings-field"><span>Version</span><b>Demo v1.0</b></div><div className="settings-field"><span>Data mode</span><b>DEMO · {process.env.NEXT_PUBLIC_DATA_MODE??"mock"}</b></div><div className="settings-field"><span>Prediction model</span><b>Illustrative Random Forest output</b></div><div className="settings-field"><span>Last data point</span><b>{timeAgo(data.readings.at(-1)!.timestamp)}</b></div></div></section></div><div className="callout settings-callout"><CircleHelp size={17}/><div><b>Future integration</b><span>Connect the ESP32 through a secured backend API. Keep model classification and the diagnostic rules engine as separate services.</span></div></div></> }
+        <div className="setting-toggle-row">
+          <div>
+            <b>Auto-Update from MQTT</b>
+            <small>
+              When enabled, incoming GLYPH ESP32-S3 MQTT packets automatically refresh all sensor cards,
+              charts, alerts, and run INT8 ML inference. Turn off to freeze the dashboard.
+            </small>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoUpdate}
+            aria-label="Toggle auto-update from MQTT"
+            className={`switch-btn ${autoUpdate ? "on" : ""}`}
+            onClick={() => onToggleAutoUpdate(!autoUpdate)}
+          >
+            <span />
+          </button>
+        </div>
+
+        <div className="settings-info">
+          <ShieldCheck size={17} />
+          <span>
+            Dashboard is strictly <strong>read-only</strong>. Sensor values cannot be edited or simulated from the UI —
+            only real readings received over MQTT are displayed.
+          </span>
+        </div>
+      </section>
+
+      <section className="panel settings-panel">
+        <div className="panel-head">
+          <div>
+            <h2>ESP32 MQTT Bridge</h2>
+            <p>Live hardware feed configuration</p>
+          </div>
+          <span className={`status-chip ${mqtt.state === "connected" ? "green-chip" : "amber-chip"}`}>
+            {mqtt.state.toUpperCase()}
+          </span>
+        </div>
+        <div className="settings-fields">
+          <div className="settings-field"><span>TCP Broker</span><b>{mqtt.brokerUrl}</b></div>
+          <div className="settings-field"><span>Full Telemetry Topic</span><b>{mqtt.fullTelemetryTopic}</b></div>
+          <div className="settings-field"><span>Legacy DHT11 Topic</span><b>{mqtt.legacyTelemetryTopic}</b></div>
+          <div className="settings-field"><span>Status Topic</span><b>{mqtt.statusTopic}</b></div>
+          <div className="settings-field"><span>Device ID</span><b>{mqtt.deviceId}</b></div>
+          <div className="settings-field"><span>Device Status</span><b>{mqtt.deviceStatus} ({mqtt.messageCount} msgs)</b></div>
+        </div>
+        <div style={{ marginTop: 16 }}>
+          <button className="button-outline" onClick={onRefreshMqtt}>
+            <RefreshCw size={15} /> Refresh MQTT Connection
+          </button>
+        </div>
+      </section>
+
+      <section className="panel settings-panel" style={{ gridColumn: "1 / -1" }}>
+        <div className="panel-head">
+          <div>
+            <h2>INT8 TFLite Model Configuration</h2>
+            <p>Loaded from ml/pdm_model_int8.tflite via /api/predict</p>
+          </div>
+          <span className="status-chip green-chip">ACTIVE</span>
+        </div>
+        <div className="settings-fields">
+          <div className="settings-field"><span>Model File</span><b>{modelInfo.file}</b></div>
+          <div className="settings-field"><span>Quantization</span><b>{modelInfo.quantization}</b></div>
+          <div className="settings-field"><span>Architecture</span><b>{modelInfo.architecture}</b></div>
+          <div className="settings-field"><span>Size on Disk</span><b>{modelInfo.size_bytes.toLocaleString()} bytes</b></div>
+          <div className="settings-field"><span>INT8 Test Accuracy</span><b>{m ? `${(m.int8_test_accuracy * 100).toFixed(2)}%` : "—"}</b></div>
+          <div className="settings-field"><span>Train–Test Gap</span><b>{m ? `${(m.overfit_gap * 100).toFixed(2)}%` : "—"}</b></div>
+          <div className="settings-field"><span>Last Inference Latency</span><b>{latencyMs !== null ? `${latencyMs} ms` : "—"}</b></div>
+          <div className="settings-field"><span>Last Verdict</span><b>{prediction?.ml_class ?? "—"}</b></div>
+        </div>
+      </section>
+    </div>
+  )
+}

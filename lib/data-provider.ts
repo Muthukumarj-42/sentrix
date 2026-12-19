@@ -23,7 +23,7 @@ export const isMqttMode = dataMode === "mqtt"
 
 function mapTelemetry(item: MqttSnapshot["history"][number]): Reading {
   const timestamp = item.telemetry.timestamp
-  return { time: new Date(timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }), timestamp, temperature: 0, current: 0, vibration: 0, sound: 0, ambient: item.telemetry.temperature_c, humidity: item.telemetry.humidity_percent }
+  return { time: new Date(timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }), timestamp, temperature: item.telemetry.motor_temp_c ?? 0, current: item.telemetry.current_a ?? 0, vibration: item.telemetry.vib_rms_g ?? 0, sound: item.telemetry.sound_db ?? 0, ambient: item.telemetry.temperature_c ?? 0, humidity: item.telemetry.humidity_percent ?? 0 }
 }
 const mqttAlerts = new Map<string, AlertRecord>()
 let demoThresholds = { warningTemperature: 40, criticalTemperature: 50, warningHumidity: 75 }

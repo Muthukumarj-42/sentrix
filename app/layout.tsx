@@ -7,9 +7,9 @@ const geistSans = Geist({ subsets: ['latin'], variable: '--font-geist-sans' })
 const geistMono = Geist_Mono({ subsets: ['latin'], variable: '--font-geist-mono' })
 
 export const metadata: Metadata = {
-  title: 'MachineGuard — Industrial Predictive Maintenance',
-  description: 'Monitor machine health, understand sensor abnormalities, and guide maintenance with MachineGuard.',
-  generator: 'MachineGuard',
+  title: 'Sentrix — BO Motor Predictive Maintenance (INT8 TFLite)',
+  description: 'Sentrix by winter-arc — Edge ML predictive maintenance dashboard powered by the INT8 TensorFlow Lite BO motor fault classifier.',
+  generator: 'Sentrix by winter-arc',
   icons: {
     icon: [
       {
